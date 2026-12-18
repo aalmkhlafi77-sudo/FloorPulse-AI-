@@ -1,18 +1,31 @@
 import {
   BackupEnvelope,
+  BlendModeOption,
   CatalogItem,
+  CompareMode,
+  LayingMode,
+  MaterialLayerConfig,
   PieceStatus,
+  PileDirection,
+  Point2D,
   ProjectRecord,
   RoomInput,
   RoomScene,
+  RoomShape,
   ScheduleRecord,
+  StudioProp,
   StudioState,
 } from '../../types';
-import { createInitialStudioState, SEED_CATALOG } from '../../data/seed';
+import { createInitialStudioState } from '../../data/seed';
 import { isFiniteNonNegative, isFinitePositive, validateRoomInput } from '../../engines/cutting/cuttingEngine';
 import { idbSetBatch, STORAGE_KEYS } from '../storage/indexedDb';
+import {
+  estimateUtf8Bytes,
+  isAllowedImageSource,
+  MAX_BACKUP_BYTES,
+} from '../images/imagePolicy';
 
-const MAX_BACKUP_BYTES = 45 * 1024 * 1024; // 45MB soft safety ceiling
+export { MAX_BACKUP_BYTES };
 
 const VALID_PIECE_STATUSES: PieceStatus[] = [
   'قيد الانتظار',
@@ -24,10 +37,26 @@ const VALID_PIECE_STATUSES: PieceStatus[] = [
   'تم التسليم',
 ];
 
+const VALID_PILE_DIRECTIONS: PileDirection[] = ['directional', 'bidirectional', 'free'];
+const VALID_LAYING_MODES: LayingMode[] = ['wall_to_wall', 'center_rug', 'mosque_rows', 'blank'];
+const VALID_COMPARE_MODES: CompareMode[] = ['before_after', 'two_models', 'side_by_side', 'single'];
+const VALID_BLEND_MODES: BlendModeOption[] = ['multiply', 'soft-light', 'source-over'];
+const VALID_ROOM_SHAPES: RoomShape[] = ['rect', 'lshape'];
+
+const MAX_POLY_POINTS = 200;
+const MAX_STUDIO_PROPS = 150;
+
 export interface ParsedBackupResult {
   ok: boolean;
   envelope?: BackupEnvelope;
   migratedFrom?: 'v2_legacy' | 'v1_export' | null;
+  error?: string;
+}
+
+export interface SerializedBackupResult {
+  ok: boolean;
+  json?: string;
+  byteLength?: number;
   error?: string;
 }
 
@@ -49,15 +78,175 @@ function isSafeString(v: unknown, maxLen = 4000): v is string {
   return typeof v === 'string' && v.length <= maxLen;
 }
 
-function isSafeImageRef(v: unknown): v is string {
-  if (typeof v !== 'string') return false;
-  if (v === '') return true;
-  if (v.startsWith('/assets/')) return true;
-  if (v.startsWith('data:image/')) return v.length <= 12 * 1024 * 1024;
-  return false;
+function isFiniteNumber(v: unknown): v is number {
+  return typeof v === 'number' && Number.isFinite(v);
 }
 
-function validateRoomObj(raw: unknown): RoomInput | null {
+function isValidPoint(v: unknown): v is Point2D {
+  return isObject(v) && isFiniteNumber(v.x) && isFiniteNumber(v.y);
+}
+
+function validateMaterialLayerObj(raw: unknown): MaterialLayerConfig | null {
+  if (!isObject(raw)) return null;
+
+  const catalogItemId = raw.catalogItemId === null
+    ? null
+    : isSafeString(raw.catalogItemId, 120) && raw.catalogItemId
+      ? raw.catalogItemId
+      : undefined;
+  if (catalogItemId === undefined) return null;
+
+  if (!isAllowedImageSource(raw.textureUrl, { allowEmpty: true })) return null;
+  if (!isSafeString(raw.name, 200)) return null;
+  if (!isFinitePositive(raw.tileSizeM)) return null;
+  if (!isFiniteNumber(raw.opacity) || raw.opacity < 0 || raw.opacity > 1) return null;
+  if (!isFiniteNumber(raw.rotationDeg)) return null;
+  if (!isFiniteNumber(raw.offsetX) || !isFiniteNumber(raw.offsetY) || !isFiniteNumber(raw.skewX)) return null;
+  if (!isFinitePositive(raw.perspectiveDepth)) return null;
+  if (!VALID_BLEND_MODES.includes(raw.blendMode as BlendModeOption)) return null;
+  if (!isFiniteNumber(raw.shadowStrength) || raw.shadowStrength < 0 || raw.shadowStrength > 1) return null;
+  if (!VALID_LAYING_MODES.includes(raw.layingMode as LayingMode)) return null;
+  if (!isFiniteNumber(raw.rugMarginRatio) || raw.rugMarginRatio < 0 || raw.rugMarginRatio > 0.45) return null;
+
+  return {
+    catalogItemId,
+    textureUrl: raw.textureUrl,
+    name: raw.name,
+    tileSizeM: raw.tileSizeM,
+    opacity: raw.opacity,
+    rotationDeg: raw.rotationDeg,
+    offsetX: raw.offsetX,
+    offsetY: raw.offsetY,
+    skewX: raw.skewX,
+    perspectiveDepth: raw.perspectiveDepth,
+    blendMode: raw.blendMode as BlendModeOption,
+    shadowStrength: raw.shadowStrength,
+    layingMode: raw.layingMode as LayingMode,
+    rugMarginRatio: raw.rugMarginRatio,
+  };
+}
+
+function validateStudioPropObj(raw: unknown): StudioProp | null {
+  if (!isObject(raw)) return null;
+
+  if (!isSafeString(raw.id, 120) || !raw.id) return null;
+  if (!isSafeString(raw.assetId, 120) || !raw.assetId) return null;
+  if (!isSafeString(raw.name, 200)) return null;
+  if (!isAllowedImageSource(raw.imageUrl, { allowEmpty: false })) return null;
+  if (!isFiniteNumber(raw.x) || !isFiniteNumber(raw.y)) return null;
+  if (!isFinitePositive(raw.width) || !isFinitePositive(raw.height)) return null;
+  if (!isFinitePositive(raw.scale)) return null;
+  if (!isFiniteNumber(raw.rotation) || !isFiniteNumber(raw.zIndex)) return null;
+  if (typeof raw.flipX !== 'boolean' || typeof raw.locked !== 'boolean') return null;
+  if (!isFiniteNumber(raw.opacity) || raw.opacity < 0 || raw.opacity > 1) return null;
+  if (!isFiniteNumber(raw.shadow) || raw.shadow < 0 || raw.shadow > 1) return null;
+
+  return {
+    id: raw.id,
+    assetId: raw.assetId,
+    name: raw.name,
+    imageUrl: raw.imageUrl,
+    x: raw.x,
+    y: raw.y,
+    width: raw.width,
+    height: raw.height,
+    scale: raw.scale,
+    rotation: raw.rotation,
+    flipX: raw.flipX,
+    zIndex: raw.zIndex,
+    opacity: raw.opacity,
+    shadow: raw.shadow,
+    locked: raw.locked,
+  };
+}
+
+/**
+ * Strict runtime validator for StudioState, shared by both backup restore
+ * and IndexedDB hydration. Rejects empty objects (`{}`), missing layers/polygons,
+ * non-finite geometry, invalid enums, and unauthorized external image URLs.
+ */
+export function validateStudioState(raw: unknown): StudioState | null {
+  if (!isObject(raw)) return null;
+
+  if (!isSafeString(raw.sceneId, 120) || !raw.sceneId) return null;
+  if (raw.customSceneName !== undefined && !isSafeString(raw.customSceneName, 200)) return null;
+
+  if (!VALID_ROOM_SHAPES.includes(raw.roomShape as RoomShape)) return null;
+  const roomShape = raw.roomShape as RoomShape;
+
+  if (!isFinitePositive(raw.roomLengthM) || !isFinitePositive(raw.roomWidthM)) return null;
+  if (!isFiniteNonNegative(raw.cutLengthM) || !isFiniteNonNegative(raw.cutWidthM)) return null;
+  if (roomShape === 'lshape' && (raw.cutLengthM >= raw.roomLengthM || raw.cutWidthM >= raw.roomWidthM)) {
+    return null;
+  }
+
+  if (!Array.isArray(raw.floorPoly) || raw.floorPoly.length < 3 || raw.floorPoly.length > MAX_POLY_POINTS) {
+    return null;
+  }
+  if (!raw.floorPoly.every(isValidPoint)) return null;
+
+  if (!Array.isArray(raw.perspectiveQuad) || raw.perspectiveQuad.length !== 4) return null;
+  if (!raw.perspectiveQuad.every(isValidPoint)) return null;
+
+  if (raw.maskUrl !== null) {
+    if (!isAllowedImageSource(raw.maskUrl, { allowEmpty: false, requireAlphaCapable: true })) {
+      return null;
+    }
+  }
+
+  if (!VALID_COMPARE_MODES.includes(raw.compareMode as CompareMode)) return null;
+  if (raw.activeSide !== 'A' && raw.activeSide !== 'B') return null;
+  if (!isFiniteNumber(raw.splitRatio) || raw.splitRatio < 0 || raw.splitRatio > 1) return null;
+
+  const layerA = validateMaterialLayerObj(raw.layerA);
+  const layerB = validateMaterialLayerObj(raw.layerB);
+  if (!layerA || !layerB) return null;
+
+  if (!Array.isArray(raw.props) || raw.props.length > MAX_STUDIO_PROPS) return null;
+  const props: StudioProp[] = [];
+  for (const p of raw.props) {
+    const validProp = validateStudioPropObj(p);
+    if (!validProp) return null;
+    props.push(validProp);
+  }
+
+  const selectedPropId = raw.selectedPropId === null
+    ? null
+    : isSafeString(raw.selectedPropId, 120) && raw.selectedPropId
+      ? raw.selectedPropId
+      : undefined;
+  if (selectedPropId === undefined) return null;
+
+  if (!isSafeString(raw.updatedAt, 60) || !raw.updatedAt) return null;
+
+  const normalized: StudioState = {
+    sceneId: raw.sceneId,
+    roomShape,
+    roomLengthM: raw.roomLengthM,
+    roomWidthM: raw.roomWidthM,
+    cutLengthM: raw.cutLengthM,
+    cutWidthM: raw.cutWidthM,
+    floorPoly: raw.floorPoly.map((p) => ({ x: p.x, y: p.y })),
+    perspectiveQuad: raw.perspectiveQuad.map((p) => ({ x: p.x, y: p.y })) as StudioState['perspectiveQuad'],
+    maskUrl: raw.maskUrl,
+    compareMode: raw.compareMode as CompareMode,
+    activeSide: raw.activeSide,
+    splitRatio: raw.splitRatio,
+    layerA,
+    layerB,
+    props,
+    selectedPropId,
+    updatedAt: raw.updatedAt,
+  };
+
+  if (raw.customSceneName !== undefined) {
+    normalized.customSceneName = raw.customSceneName;
+  }
+
+  return normalized;
+}
+
+export function validateRoomObj(raw: unknown): RoomInput | null {
   if (!isObject(raw)) return null;
   const id = isSafeString(raw.id, 120) && raw.id ? raw.id : null;
   const name = isSafeString(raw.name, 200) && raw.name.trim() ? raw.name.trim() : null;
@@ -71,12 +260,34 @@ function validateRoomObj(raw: unknown): RoomInput | null {
   const check = validateRoomInput({ name, shape, lengthM, widthM, cutLengthM, cutWidthM });
   if (!check.ok) return null;
 
+  let pileDirectionOverride: PileDirection | undefined;
+  if (raw.pileDirectionOverride !== undefined) {
+    if (!VALID_PILE_DIRECTIONS.includes(raw.pileDirectionOverride as PileDirection)) {
+      return null;
+    }
+    pileDirectionOverride = raw.pileDirectionOverride as PileDirection;
+  }
+
+  let layingMode: LayingMode | undefined;
+  if (raw.layingMode !== undefined) {
+    if (!VALID_LAYING_MODES.includes(raw.layingMode as LayingMode)) {
+      return null;
+    }
+    layingMode = raw.layingMode as LayingMode;
+  }
+
+  let sourceSceneId: string | undefined;
+  if (raw.sourceSceneId !== undefined) {
+    if (!isSafeString(raw.sourceSceneId, 120)) return null;
+    sourceSceneId = raw.sourceSceneId;
+  }
+
   const statusRaw = raw.status;
   const status: PieceStatus = VALID_PIECE_STATUSES.includes(statusRaw as PieceStatus)
     ? (statusRaw as PieceStatus)
     : 'قيد الانتظار';
 
-  return {
+  const room: RoomInput = {
     id,
     name,
     shape,
@@ -88,9 +299,15 @@ function validateRoomObj(raw: unknown): RoomInput | null {
     materialName: isSafeString(raw.materialName, 200) ? raw.materialName : undefined,
     status,
   };
+
+  if (layingMode !== undefined) room.layingMode = layingMode;
+  if (pileDirectionOverride !== undefined) room.pileDirectionOverride = pileDirectionOverride;
+  if (sourceSceneId !== undefined) room.sourceSceneId = sourceSceneId;
+
+  return room;
 }
 
-function validateCatalogObj(raw: unknown): CatalogItem | null {
+export function validateCatalogObj(raw: unknown): CatalogItem | null {
   if (!isObject(raw)) return null;
   const id = isSafeString(raw.id, 120) && raw.id ? raw.id : null;
   const name = isSafeString(raw.name, 200) && raw.name.trim() ? raw.name.trim() : null;
@@ -104,12 +321,24 @@ function validateCatalogObj(raw: unknown): CatalogItem | null {
     return null;
   }
 
-  const imageUrl = isSafeImageRef(raw.imageUrl)
-    ? raw.imageUrl
-    : isSafeImageRef(raw.image)
-      ? raw.image
-      : '';
-  const textureUrl = isSafeImageRef(raw.textureUrl) ? raw.textureUrl : imageUrl;
+  let imageUrl = '';
+  if (raw.imageUrl !== undefined) {
+    if (!isAllowedImageSource(raw.imageUrl, { allowEmpty: true })) return null;
+    imageUrl = raw.imageUrl;
+  } else if (raw.image !== undefined) {
+    if (!isAllowedImageSource(raw.image, { allowEmpty: true })) return null;
+    imageUrl = raw.image;
+  }
+
+  let textureUrl = imageUrl;
+  if (raw.textureUrl !== undefined) {
+    if (!isAllowedImageSource(raw.textureUrl, { allowEmpty: true })) return null;
+    textureUrl = raw.textureUrl;
+  }
+
+  if (raw.pileDirection !== undefined && !VALID_PILE_DIRECTIONS.includes(raw.pileDirection as PileDirection)) {
+    return null;
+  }
 
   const catStr = String(raw.category ?? 'سجاد');
   const category: CatalogItem['category'] = catStr.includes('باركيه')
@@ -133,16 +362,16 @@ function validateCatalogObj(raw: unknown): CatalogItem | null {
     rollWidthM,
     rollLengthM,
     patternRepeatM: isFiniteNonNegative(raw.patternRepeatM) ? raw.patternRepeatM : 0,
-    pileDirection:
-      raw.pileDirection === 'bidirectional' || raw.pileDirection === 'free' ? raw.pileDirection : 'directional',
+    pileDirection: (raw.pileDirection as PileDirection | undefined) ?? 'directional',
     specs: isSafeString(raw.specs, 600) ? raw.specs : '',
     imageUrl,
     textureUrl,
+    isSeed: typeof raw.isSeed === 'boolean' ? raw.isSeed : undefined,
     createdAt: isSafeString(raw.createdAt, 60) ? raw.createdAt : new Date().toISOString(),
   };
 }
 
-function validateScheduleObj(raw: unknown): ScheduleRecord | null {
+export function validateScheduleObj(raw: unknown): ScheduleRecord | null {
   if (!isObject(raw)) return null;
   const id = isSafeString(raw.id, 120) && raw.id ? raw.id : null;
   const clientName =
@@ -181,7 +410,7 @@ function validateScheduleObj(raw: unknown): ScheduleRecord | null {
   };
 }
 
-function validateProjectObj(raw: unknown): ProjectRecord | null {
+export function validateProjectObj(raw: unknown): ProjectRecord | null {
   if (!isObject(raw)) return null;
   const id = isSafeString(raw.id, 120) && raw.id ? raw.id : null;
   const name = isSafeString(raw.name, 200) && raw.name.trim() ? raw.name.trim() : null;
@@ -209,6 +438,14 @@ function validateProjectObj(raw: unknown): ProjectRecord | null {
     vatRatePct > 100
   ) {
     return null;
+  }
+
+  let previewImageUrl: string | null = null;
+  if (raw.previewImageUrl !== undefined && raw.previewImageUrl !== null) {
+    if (!isAllowedImageSource(raw.previewImageUrl, { allowEmpty: false })) {
+      return null;
+    }
+    previewImageUrl = raw.previewImageUrl;
   }
 
   const rooms: RoomInput[] = [];
@@ -255,33 +492,42 @@ function validateProjectObj(raw: unknown): ProjectRecord | null {
     },
     rooms,
     pieceStatuses,
-    previewImageUrl: isSafeImageRef(raw.previewImageUrl) ? raw.previewImageUrl : null,
+    previewImageUrl,
     linkedStudioSceneId: isSafeString(raw.linkedStudioSceneId, 120) ? raw.linkedStudioSceneId : undefined,
     createdAt: isSafeString(raw.createdAt, 60) ? raw.createdAt : new Date().toISOString(),
     updatedAt: isSafeString(raw.updatedAt, 60) ? raw.updatedAt : new Date().toISOString(),
   };
 }
 
-function validateCustomSceneObj(raw: unknown): RoomScene | null {
+export function validateCustomSceneObj(raw: unknown): RoomScene | null {
   if (!isObject(raw)) return null;
   if (!isSafeString(raw.id, 120) || !raw.id) return null;
   if (!isSafeString(raw.name, 200) || !raw.name.trim()) return null;
-  if (!isSafeImageRef(raw.imageUrl) || !raw.imageUrl) return null;
-  if (!Array.isArray(raw.floorPoly) || raw.floorPoly.length < 3) return null;
+  if (!isAllowedImageSource(raw.imageUrl, { allowEmpty: false })) return null;
+  if (!Array.isArray(raw.floorPoly) || raw.floorPoly.length < 3 || raw.floorPoly.length > MAX_POLY_POINTS) return null;
   if (!Array.isArray(raw.perspectiveQuad) || raw.perspectiveQuad.length !== 4) return null;
 
-  const isPt = (p: unknown) =>
-    isObject(p) && typeof p.x === 'number' && Number.isFinite(p.x) && typeof p.y === 'number' && Number.isFinite(p.y);
+  if (!raw.floorPoly.every(isValidPoint) || !raw.perspectiveQuad.every(isValidPoint)) return null;
 
-  if (!raw.floorPoly.every(isPt) || !raw.perspectiveQuad.every(isPt)) return null;
+  let thumbUrl = raw.imageUrl;
+  if (raw.thumbUrl !== undefined) {
+    if (!isAllowedImageSource(raw.thumbUrl, { allowEmpty: false })) return null;
+    thumbUrl = raw.thumbUrl;
+  }
+
+  let maskUrl: string | undefined;
+  if (raw.maskUrl !== undefined && raw.maskUrl !== null) {
+    if (!isAllowedImageSource(raw.maskUrl, { allowEmpty: false, requireAlphaCapable: true })) return null;
+    maskUrl = raw.maskUrl;
+  }
 
   return {
     id: raw.id,
     name: raw.name.trim(),
     category: isSafeString(raw.category, 80) ? raw.category : 'مشاهد مخصصة',
     imageUrl: raw.imageUrl,
-    thumbUrl: isSafeImageRef(raw.thumbUrl) && raw.thumbUrl ? raw.thumbUrl : raw.imageUrl,
-    maskUrl: isSafeImageRef(raw.maskUrl) && raw.maskUrl ? raw.maskUrl : undefined,
+    thumbUrl,
+    maskUrl,
     isCustom: true,
     defaultLengthM: isFinitePositive(raw.defaultLengthM) ? raw.defaultLengthM : 6,
     defaultWidthM: isFinitePositive(raw.defaultWidthM) ? raw.defaultWidthM : 4,
@@ -292,12 +538,13 @@ function validateCustomSceneObj(raw: unknown): RoomScene | null {
 }
 
 /**
- * Strictly validates JSON backups (v2 full envelope, legacy V2 HTML export, or V1 export).
+ * Strictly validates JSON backups (v2 full envelope or legacy V2 HTML export).
  * Never mutates app state on invalid input.
  */
 export function parseAndValidateBackup(jsonText: string): ParsedBackupResult {
-  if (jsonText.length > MAX_BACKUP_BYTES) {
-    return { ok: false, error: 'حجم ملف النسخة الاحتياطية يتجاوز الحد المسموح به (45 MB).' };
+  const maxMb = Math.round(MAX_BACKUP_BYTES / 1024 / 1024);
+  if (estimateUtf8Bytes(jsonText) > MAX_BACKUP_BYTES) {
+    return { ok: false, error: `حجم ملف النسخة الاحتياطية يتجاوز الحد المسموح به (${maxMb} MB).` };
   }
 
   let parsed: unknown;
@@ -311,7 +558,7 @@ export function parseAndValidateBackup(jsonText: string): ParsedBackupResult {
     return { ok: false, error: 'بنية النسخة الاحتياطية غير صالحة (المتوقع كائن JSON).' };
   }
 
-  // Case 1: New FloorPulse AI schemaVersion === 2
+  // Case 1: FloorPulse AI schemaVersion === 2
   if (parsed.schemaVersion === 2 && isObject(parsed.data)) {
     const d = parsed.data;
     if (!Array.isArray(d.projects) || !Array.isArray(d.catalog) || !Array.isArray(d.schedules)) {
@@ -322,7 +569,10 @@ export function parseAndValidateBackup(jsonText: string): ParsedBackupResult {
     for (const p of d.projects) {
       const valid = validateProjectObj(p);
       if (!valid) {
-        return { ok: false, error: 'يحتوي ملف النسخة على بيانات مشروع غير صالحة أو أرقام مالية/هندسية مرفوضة. أُلغيت الاستعادة.' };
+        return {
+          ok: false,
+          error: 'يحتوي ملف النسخة على بيانات مشروع غير صالحة (أبعاد أو أسعار أو اتجاه وبرة أو مصدر صورة مرفوض). أُلغيت الاستعادة.',
+        };
       }
       projects.push(valid);
     }
@@ -331,7 +581,7 @@ export function parseAndValidateBackup(jsonText: string): ParsedBackupResult {
     for (const c of d.catalog) {
       const valid = validateCatalogObj(c);
       if (!valid) {
-        return { ok: false, error: 'يحتوي ملف النسخة على صنف خامة غير صالح. أُلغيت الاستعادة لحماية البيانات.' };
+        return { ok: false, error: 'يحتوي ملف النسخة على صنف خامة غير صالح أو مصدر صورة غير مصرح به. أُلغيت الاستعادة لحماية البيانات.' };
       }
       catalog.push(valid);
     }
@@ -346,17 +596,27 @@ export function parseAndValidateBackup(jsonText: string): ParsedBackupResult {
     }
 
     const customScenes: RoomScene[] = [];
+    if (d.customScenes !== undefined && !Array.isArray(d.customScenes)) {
+      return { ok: false, error: 'حقل المشاهد المخصصة (customScenes) تالف أو غير صالح.' };
+    }
     if (Array.isArray(d.customScenes)) {
       for (const sc of d.customScenes) {
         const valid = validateCustomSceneObj(sc);
         if (!valid) {
-          return { ok: false, error: 'يحتوي ملف النسخة على مشهد مخصص تالف أو غير صالح.' };
+          return { ok: false, error: 'يحتوي ملف النسخة على مشهد مخصص تالف أو مصدر صورة غير مصرح به.' };
         }
         customScenes.push(valid);
       }
     }
 
-    const studio = isObject(d.studio) ? (d.studio as unknown as StudioState) : createInitialStudioState();
+    const studio = validateStudioState(d.studio);
+    if (!studio) {
+      return {
+        ok: false,
+        error: 'بيانات الاستوديو (studio) مفقودة أو تالفة أو تحتوي على مصادر صور غير صالحة. أُلغيت الاستعادة لحماية بياناتك الحالية.',
+      };
+    }
+
     const activeProjectId =
       isSafeString(d.activeProjectId, 120) && projects.some((p) => p.id === d.activeProjectId)
         ? d.activeProjectId
@@ -388,7 +648,7 @@ export function parseAndValidateBackup(jsonText: string): ParsedBackupResult {
     for (const r of parsed.rooms) {
       const valid = validateRoomObj(r);
       if (!valid) {
-        return { ok: false, error: 'ملف V2 المرفق يحتوي على غرفة بأبعاد غير صالحة. أُلغي الترحيل.' };
+        return { ok: false, error: 'ملف V2 المرفق يحتوي على غرفة بأبعاد أو خصائص غير صالحة. أُلغي الترحيل.' };
       }
       rooms.push(valid);
     }
@@ -396,13 +656,19 @@ export function parseAndValidateBackup(jsonText: string): ParsedBackupResult {
     const catalog: CatalogItem[] = [];
     for (const c of parsed.catalog) {
       const valid = validateCatalogObj(c);
-      if (valid) catalog.push(valid);
+      if (!valid) {
+        return { ok: false, error: 'ملف V2 المرفق يحتوي على صنف خامة غير صالح أو مصدر صورة غير مصرح به. أُلغي الترحيل.' };
+      }
+      catalog.push(valid);
     }
 
     const schedules: ScheduleRecord[] = [];
     for (const s of parsed.schedules) {
       const valid = validateScheduleObj(s);
-      if (valid) schedules.push(valid);
+      if (!valid) {
+        return { ok: false, error: 'ملف V2 المرفق يحتوي على موعد تركيب غير صالح. أُلغي الترحيل.' };
+      }
+      schedules.push(valid);
     }
 
     const importedProject: ProjectRecord = {
@@ -437,7 +703,7 @@ export function parseAndValidateBackup(jsonText: string): ParsedBackupResult {
       envelope: buildBackupEnvelope({
         projects: [importedProject],
         activeProjectId: importedProject.id,
-        catalog: catalog.length > 0 ? catalog : [...SEED_CATALOG],
+        catalog,
         customScenes: [],
         schedules,
         studio: createInitialStudioState(),
@@ -449,6 +715,44 @@ export function parseAndValidateBackup(jsonText: string): ParsedBackupResult {
     ok: false,
     error: 'صيغة الملف غير مدعومة أو ناقصة الحقول المطلوبة. تأكد من رفع نسخة احتياطية خاصة بـ FloorPulse AI.',
   };
+}
+
+/**
+ * Serializes a backup envelope and verifies it fits within MAX_BACKUP_BYTES
+ * and passes `parseAndValidateBackup`, preventing export of backups that
+ * the app itself cannot restore.
+ */
+export function serializeAndValidateBackup(envelope: BackupEnvelope): SerializedBackupResult {
+  let json: string;
+  try {
+    json = JSON.stringify(envelope, null, 2);
+  } catch {
+    return {
+      ok: false,
+      error: 'تعذر تسلسل بيانات النسخة الاحتياطية إلى JSON.',
+    };
+  }
+
+  const byteLength = estimateUtf8Bytes(json);
+  const maxMb = Math.round(MAX_BACKUP_BYTES / 1024 / 1024);
+  if (byteLength > MAX_BACKUP_BYTES) {
+    return {
+      ok: false,
+      byteLength,
+      error: `حجم النسخة الاحتياطية (${(byteLength / 1024 / 1024).toFixed(1)} MB) يتجاوز الحد الأقصى المسموح به (${maxMb} MB) ولا يمكن استعادتها لاحقاً. قلّل عدد أو حجم الصور المرفقة قبل التصدير.`,
+    };
+  }
+
+  const check = parseAndValidateBackup(json);
+  if (!check.ok) {
+    return {
+      ok: false,
+      byteLength,
+      error: check.error ?? 'تعذر التحقق من صلاحية النسخة الاحتياطية قبل التصدير.',
+    };
+  }
+
+  return { ok: true, json, byteLength };
 }
 
 /**

@@ -1,8 +1,9 @@
 import { ChangeEvent, useMemo, useState } from 'react';
 import { Download, Upload, RotateCcw, Sun, Moon, AlertCircle, CheckCircle2, Info } from 'lucide-react';
 import { FloorPulseStore } from '../hooks/useFloorPulseStore';
+import { MAX_BACKUP_BYTES } from '../services/images/imagePolicy';
 import { detectLegacyV1LocalStorage } from '../services/storage/indexedDb';
-import { downloadJson, formatDateEn } from '../utils/format';
+import { formatDateEn, triggerDownload } from '../utils/format';
 
 interface SettingsPageProps {
   store: FloorPulseStore;
@@ -13,7 +14,7 @@ export function SettingsPage({ store }: SettingsPageProps) {
     prefs,
     setPrefs,
     storageStatus,
-    exportBackup,
+    exportBackupValidated,
     restoreBackupJson,
     resetDemoData,
     pushToast,
@@ -27,10 +28,21 @@ export function SettingsPage({ store }: SettingsPageProps) {
   const [confirmReset, setConfirmReset] = useState(false);
 
   const legacyInfo = useMemo(() => detectLegacyV1LocalStorage(), []);
+  const maxBackupMb = Math.round(MAX_BACKUP_BYTES / 1024 / 1024);
 
   const handleExport = () => {
-    const env = exportBackup();
-    downloadJson(env, `FloorPulse-AI-Backup-v2-${Date.now()}.json`);
+    const res = exportBackupValidated();
+    if (!res.ok || !res.json) {
+      const msg = res.error ?? 'تعذر تصدير النسخة الاحتياطية لأنها غير صالحة للاستعادة أو تتجاوز الحد المسموح.';
+      setRestoreFeedback({ kind: 'error', text: msg });
+      pushToast('error', msg);
+      return;
+    }
+    const blob = new Blob([res.json], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    triggerDownload(url, `FloorPulse-AI-Backup-v2-${Date.now()}.json`);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setRestoreFeedback(null);
     pushToast('success', 'تم تصدير نسخة احتياطية كاملة بصيغة JSON (schemaVersion: 2).');
   };
 
@@ -38,8 +50,11 @@ export function SettingsPage({ store }: SettingsPageProps) {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    if (file.size > 45 * 1024 * 1024) {
-      setRestoreFeedback({ kind: 'error', text: 'حجم الملف يتجاوز الحد الآمن (45 MB). لم تُمس بياناتك الحالية.' });
+    if (file.size > MAX_BACKUP_BYTES) {
+      setRestoreFeedback({
+        kind: 'error',
+        text: `حجم الملف يتجاوز الحد الآمن (${maxBackupMb} MB). لم تُمس بياناتك الحالية.`,
+      });
       return;
     }
     const text = await file.text();

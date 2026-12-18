@@ -32,7 +32,10 @@ import {
   buildBackupEnvelope,
   commitBackupAtomically,
   parseAndValidateBackup,
+  SerializedBackupResult,
+  serializeAndValidateBackup,
 } from '../services/backup/backupService';
+import { resolveHydrationState } from '../services/storage/hydration';
 import { uid } from '../utils/format';
 
 export interface ToastMessage {
@@ -82,6 +85,7 @@ export function useFloorPulseStore() {
     lastSavedAt: null,
   });
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const skipStudioAutosaveRef = useRef(false);
 
   const pushToast = useCallback((kind: ToastMessage['kind'], text: string) => {
     const id = uid('toast');
@@ -124,64 +128,76 @@ export function useFloorPulseStore() {
     [pushToast],
   );
 
-  // Initial IndexedDB hydration
+  // Initial IndexedDB hydration with strict validation and safe recovery (never hangs loading screen)
   useEffect(() => {
     let active = true;
     (async () => {
-      const [pRes, aRes, cRes, scRes, schRes, stRes] = await Promise.all([
-        idbGet<ProjectRecord[]>(STORAGE_KEYS.projects),
-        idbGet<string | null>(STORAGE_KEYS.activeProjectId),
-        idbGet<CatalogItem[]>(STORAGE_KEYS.catalog),
-        idbGet<RoomScene[]>(STORAGE_KEYS.customScenes),
-        idbGet<ScheduleRecord[]>(STORAGE_KEYS.schedules),
-        idbGet<StudioState>(STORAGE_KEYS.studio),
-      ]);
+      try {
+        const [pRes, aRes, cRes, scRes, schRes, stRes] = await Promise.all([
+          idbGet<ProjectRecord[]>(STORAGE_KEYS.projects),
+          idbGet<string | null>(STORAGE_KEYS.activeProjectId),
+          idbGet<CatalogItem[]>(STORAGE_KEYS.catalog),
+          idbGet<RoomScene[]>(STORAGE_KEYS.customScenes),
+          idbGet<ScheduleRecord[]>(STORAGE_KEYS.schedules),
+          idbGet<StudioState>(STORAGE_KEYS.studio),
+        ]);
 
-      if (!active) return;
-
-      const failed = [pRes, aRes, cRes, scRes, schRes, stRes].find((r) => !r.ok);
-      if (failed && failed.error) {
-        setStorageStatus({ state: 'error', message: failed.error, lastSavedAt: null });
-        pushToast('error', failed.error);
-      }
-
-      const loadedProjects = pRes.data && pRes.data.length > 0 ? pRes.data : createSeedProjects();
-      const loadedActiveId =
-        aRes.data && loadedProjects.some((p) => p.id === aRes.data)
-          ? aRes.data
-          : loadedProjects[0]?.id ?? null;
-      const loadedCatalog = cRes.data && cRes.data.length > 0 ? cRes.data : [...SEED_CATALOG];
-      const loadedCustomScenes = scRes.data ?? [];
-      const loadedSchedules = schRes.data && schRes.data.length > 0 ? schRes.data : createSeedSchedules();
-      const loadedStudio = stRes.data ?? createInitialStudioState();
-
-      setProjects(loadedProjects);
-      setActiveProjectId(loadedActiveId);
-      setCatalog(loadedCatalog);
-      setCustomScenes(loadedCustomScenes);
-      setSchedules(loadedSchedules);
-      setStudio(loadedStudio);
-
-      const initialSnap = cloneStudioSnapshot(loadedStudio);
-      setHistory([initialSnap]);
-      setHistoryIdx(0);
-      historyIdxRef.current = 0;
-
-      // Persist seed state on first launch so IndexedDB is populated immediately
-      if (!pRes.data || !cRes.data || !stRes.data) {
-        const writeRes = await idbSetBatch({
-          [STORAGE_KEYS.projects]: loadedProjects,
-          [STORAGE_KEYS.activeProjectId]: loadedActiveId,
-          [STORAGE_KEYS.catalog]: loadedCatalog,
-          [STORAGE_KEYS.customScenes]: loadedCustomScenes,
-          [STORAGE_KEYS.schedules]: loadedSchedules,
-          [STORAGE_KEYS.studio]: loadedStudio,
-        });
         if (!active) return;
-        reportSaveResult(writeRes.ok, writeRes.error);
-      }
 
-      setHydrated(true);
+        const resolved = resolveHydrationState({
+          projects: pRes,
+          activeProjectId: aRes,
+          catalog: cRes,
+          customScenes: scRes,
+          schedules: schRes,
+          studio: stRes,
+        });
+
+        skipStudioAutosaveRef.current = resolved.preserveStoredStudio;
+
+        setProjects(resolved.projects);
+        setActiveProjectId(resolved.activeProjectId);
+        setCatalog(resolved.catalog);
+        setCustomScenes(resolved.customScenes);
+        setSchedules(resolved.schedules);
+        setStudio(resolved.studio);
+
+        const initialSnap = cloneStudioSnapshot(resolved.studio);
+        setHistory([initialSnap]);
+        setHistoryIdx(0);
+        historyIdxRef.current = 0;
+
+        if (resolved.errors.length > 0) {
+          const combined = resolved.errors.join(' ');
+          setStorageStatus({ state: 'error', message: combined, lastSavedAt: null });
+          pushToast('error', resolved.errors[0]);
+        }
+
+        // Persist ONLY genuinely missing first-launch keys (never overwrite [] or corrupt records)
+        if (Object.keys(resolved.seedWrites).length > 0) {
+          const writeRes = await idbSetBatch(resolved.seedWrites);
+          if (!active) return;
+          if (!writeRes.ok || resolved.errors.length === 0) {
+            reportSaveResult(writeRes.ok, writeRes.error);
+          }
+        }
+      } catch (err) {
+        if (!active) return;
+        const fallbackStudio = createInitialStudioState();
+        skipStudioAutosaveRef.current = true;
+        setStudio(fallbackStudio);
+        setHistory([cloneStudioSnapshot(fallbackStudio)]);
+        setHistoryIdx(0);
+        historyIdxRef.current = 0;
+        const msg =
+          err instanceof Error
+            ? `تعذر تهيئة البيانات المحلية بأمان: ${err.message}. لم يتم حذف بياناتك.`
+            : 'تعذر تهيئة البيانات المحلية بأمان. لم يتم حذف بياناتك.';
+        setStorageStatus({ state: 'error', message: msg, lastSavedAt: null });
+        pushToast('error', msg);
+      } finally {
+        if (active) setHydrated(true);
+      }
     })();
 
     return () => {
@@ -189,12 +205,14 @@ export function useFloorPulseStore() {
     };
   }, [pushToast, reportSaveResult]);
 
-  // Persist Studio changes with light debounce to keep drag interactions smooth
+  // Persist Studio changes with light debounce to keep drag interactions smooth.
+  // Skips automatic overwrite when hydration detected corrupt stored studio data.
   const studioSaveTimer = useRef<number | null>(null);
   useEffect(() => {
-    if (!hydrated) return;
+    if (!hydrated || skipStudioAutosaveRef.current) return;
     if (studioSaveTimer.current) window.clearTimeout(studioSaveTimer.current);
     studioSaveTimer.current = window.setTimeout(async () => {
+      if (skipStudioAutosaveRef.current) return;
       const res = await idbSet(STORAGE_KEYS.studio, studio);
       reportSaveResult(res.ok, res.error);
     }, 350);
@@ -205,6 +223,7 @@ export function useFloorPulseStore() {
 
   const updateStudio = useCallback(
     (updater: (prev: StudioState) => StudioState, recordHistory = false) => {
+      skipStudioAutosaveRef.current = false;
       setStudio((prev) => {
         const next = updater(prev);
         const stamped: StudioState = { ...next, updatedAt: new Date().toISOString() };
@@ -457,6 +476,10 @@ export function useFloorPulseStore() {
     });
   }, [projects, activeProjectId, catalog, customScenes, schedules, studio]);
 
+  const exportBackupValidated = useCallback((): SerializedBackupResult => {
+    return serializeAndValidateBackup(exportBackup());
+  }, [exportBackup]);
+
   const restoreBackupJson = useCallback(
     async (jsonText: string): Promise<{ ok: boolean; error?: string; migrated?: boolean }> => {
       const check = parseAndValidateBackup(jsonText);
@@ -469,6 +492,7 @@ export function useFloorPulseStore() {
         return { ok: false, error: commit.error ?? 'فشل الحفظ الذري. بقيت بياناتك السابقة سليمة.' };
       }
 
+      skipStudioAutosaveRef.current = false;
       const d = check.envelope.data;
       setProjects(d.projects);
       setActiveProjectId(d.activeProjectId);
@@ -505,6 +529,7 @@ export function useFloorPulseStore() {
       reportSaveResult(false, res.error);
       return;
     }
+    skipStudioAutosaveRef.current = false;
     setProjects(p);
     setActiveProjectId(p[0].id);
     setCatalog(c);
@@ -551,6 +576,7 @@ export function useFloorPulseStore() {
     setPieceStatus,
     sendStudioRoomToCalculator,
     exportBackup,
+    exportBackupValidated,
     restoreBackupJson,
     resetDemoData,
     storageStatus,

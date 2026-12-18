@@ -21,11 +21,22 @@ import {
 } from '../src/engines/visualization/homography';
 import {
   buildBackupEnvelope,
+  MAX_BACKUP_BYTES,
   parseAndValidateBackup,
+  serializeAndValidateBackup,
+  validateStudioState,
 } from '../src/services/backup/backupService';
-import { createInitialStudioState, SEED_CATALOG } from '../src/data/seed';
+import {
+  estimateUtf8Bytes,
+  getMaxDataUrlLength,
+  isAllowedImageSource,
+  MAX_IMAGE_DATA_URL_LENGTH,
+  MAX_IMAGE_RAW_BYTES,
+} from '../src/services/images/imagePolicy';
+import { resolveHydrationState } from '../src/services/storage/hydration';
+import { createInitialStudioState, SEED_CATALOG, SEED_FURNITURE, SEED_SCENES } from '../src/data/seed';
 import { buildPieceQrText } from '../src/utils/qr';
-import { RoomInput } from '../src/types';
+import { ProjectRecord, RoomInput } from '../src/types';
 
 test('Rect room 6 x 4 m equals 24.00 m2 net area', () => {
   assert.equal(roomNetArea({ shape: 'rect', lengthM: 6, widthM: 4, cutLengthM: 0, cutWidthM: 0 }), 24);
@@ -332,4 +343,438 @@ test('Generated QR code matrix decodes cleanly back to the exact cutting piece p
   const decoded = jsQR(rgba, dim, dim);
   assert.ok(decoded !== null, 'QR code failed to decode');
   assert.equal(decoded.data, payload);
+});
+
+// ==================== FP08-R1 Regression Tests ====================
+
+test('F01: Rejects backup with studio: {} or corrupt studio fields and validates complete StudioState', () => {
+  const validStudio = createInitialStudioState();
+  assert.ok(validateStudioState(validStudio) !== null);
+  assert.equal(validateStudioState({}), null);
+  assert.equal(validateStudioState(null), null);
+  assert.equal(validateStudioState({ ...validStudio, floorPoly: [{ x: 0, y: 0 }] }), null);
+  assert.equal(validateStudioState({ ...validStudio, perspectiveQuad: [{ x: 0, y: 0 }, { x: 1, y: 0 }] }), null);
+  assert.equal(validateStudioState({ ...validStudio, splitRatio: 1.5 }), null);
+  assert.equal(validateStudioState({ ...validStudio, layerA: { ...validStudio.layerA, tileSizeM: 0 } }), null);
+  assert.equal(
+    validateStudioState({
+      ...validStudio,
+      props: [
+        {
+          id: 'p1',
+          assetId: 'a1',
+          name: 'Bad Prop',
+          imageUrl: '/assets/furniture/sofa-beige.png',
+          x: NaN,
+          y: 100,
+          width: 100,
+          height: 100,
+          scale: 1,
+          rotation: 0,
+          flipX: false,
+          zIndex: 1,
+          opacity: 1,
+          shadow: 0.5,
+          locked: false,
+        },
+      ],
+    }),
+    null,
+  );
+
+  // Backup containing studio: {} must be rejected completely
+  const envWithEmptyStudio = {
+    app: 'FloorPulse AI',
+    schemaVersion: 2,
+    exportedAt: new Date().toISOString(),
+    designer: 'عبدالله المخلافي',
+    data: {
+      projects: [],
+      activeProjectId: null,
+      catalog: [],
+      customScenes: [],
+      schedules: [],
+      studio: {},
+    },
+  };
+  const res = parseAndValidateBackup(JSON.stringify(envWithEmptyStudio));
+  assert.equal(res.ok, false);
+  assert.equal(res.envelope, undefined);
+});
+
+test('F01: Hydration safely recovers from corrupt stored studio data without overwriting it', () => {
+  const resolved = resolveHydrationState({
+    projects: { ok: true, data: [] },
+    activeProjectId: { ok: true, data: null },
+    catalog: { ok: true, data: [] },
+    customScenes: { ok: true, data: [] },
+    schedules: { ok: true, data: [] },
+    studio: { ok: true, data: {} },
+  });
+
+  assert.equal(resolved.preserveStoredStudio, true);
+  assert.ok(resolved.corruptKeys.includes('studio_v2'));
+  assert.ok(resolved.errors.length > 0);
+  assert.equal('studio_v2' in resolved.seedWrites, false);
+  assert.ok(validateStudioState(resolved.studio) !== null);
+});
+
+test('F02: First launch seeds missing keys, while intentionally empty saved arrays stay empty', () => {
+  // First launch (all undefined)
+  const firstRun = resolveHydrationState({
+    projects: { ok: true, data: undefined },
+    activeProjectId: { ok: true, data: undefined },
+    catalog: { ok: true, data: undefined },
+    customScenes: { ok: true, data: undefined },
+    schedules: { ok: true, data: undefined },
+    studio: { ok: true, data: undefined },
+  });
+  assert.ok(firstRun.projects.length > 0);
+  assert.ok(firstRun.catalog.length > 0);
+  assert.ok(firstRun.schedules.length > 0);
+  assert.ok('projects_v2' in firstRun.seedWrites);
+  assert.ok('catalog_v2' in firstRun.seedWrites);
+  assert.ok('schedules_v2' in firstRun.seedWrites);
+  assert.ok('studio_v2' in firstRun.seedWrites);
+
+  // After user deletes all projects, catalog items, and schedules and reloads
+  const afterDelete = resolveHydrationState({
+    projects: { ok: true, data: [] },
+    activeProjectId: { ok: true, data: null },
+    catalog: { ok: true, data: [] },
+    customScenes: { ok: true, data: [] },
+    schedules: { ok: true, data: [] },
+    studio: { ok: true, data: createInitialStudioState() },
+  });
+  assert.equal(afterDelete.projects.length, 0);
+  assert.equal(afterDelete.activeProjectId, null);
+  assert.equal(afterDelete.catalog.length, 0);
+  assert.equal(afterDelete.schedules.length, 0);
+  assert.equal(Object.keys(afterDelete.seedWrites).length, 0);
+  assert.equal(afterDelete.errors.length, 0);
+
+  // Failed read must NOT seed/overwrite IndexedDB
+  const failedRead = resolveHydrationState({
+    projects: { ok: false, error: 'IDB error' },
+    activeProjectId: { ok: false, error: 'IDB error' },
+    catalog: { ok: false, error: 'IDB error' },
+    customScenes: { ok: false, error: 'IDB error' },
+    schedules: { ok: false, error: 'IDB error' },
+    studio: { ok: false, error: 'IDB error' },
+  });
+  assert.equal(Object.keys(failedRead.seedWrites).length, 0);
+  assert.equal(failedRead.preserveStoredStudio, true);
+  assert.ok(failedRead.errors.length > 0);
+});
+
+test('F04: Backup preserves pileDirectionOverride and produces identical cutting/pricing results after restore', () => {
+  const proj: ProjectRecord = {
+    id: 'proj-pile',
+    name: 'اختبار اتجاه الوبرة',
+    clientName: 'عميل اختبار',
+    clientPhone: '966500000000',
+    status: 'مسودة',
+    notes: '',
+    config: {
+      rollWidthM: 4,
+      rollLengthM: 25,
+      allowAutoRotate: true,
+      patternRepeatM: 0,
+      cuttingAllowanceM: 0,
+      materialPricePerM2: 100,
+      underlayPricePerM2: 10,
+      installPricePerM2: 15,
+      transportCost: 200,
+      discountAmount: 0,
+      vatRatePct: 15,
+    },
+    rooms: [
+      {
+        id: 'r-dir',
+        name: 'غرفة اتجاه ثابت',
+        shape: 'rect',
+        lengthM: 4,
+        widthM: 6,
+        cutLengthM: 0,
+        cutWidthM: 0,
+        pileDirectionOverride: 'directional',
+        layingMode: 'wall_to_wall',
+        sourceSceneId: 'scene-majlis',
+        status: 'قيد الانتظار',
+      },
+      {
+        id: 'r-free',
+        name: 'غرفة دوران حر',
+        shape: 'rect',
+        lengthM: 4,
+        widthM: 6,
+        cutLengthM: 0,
+        cutWidthM: 0,
+        pileDirectionOverride: 'free',
+        layingMode: 'center_rug',
+        status: 'قيد الانتظار',
+      },
+    ],
+    pieceStatuses: {},
+    createdAt: '2026-12-18T10:00:00.000Z',
+    updatedAt: '2026-12-18T10:00:00.000Z',
+  };
+
+  const beforeCut = calculateProjectCutting(proj.id, proj.rooms, proj.config, proj.pieceStatuses);
+  const beforePrice = calculatePricing({
+    orderedAreaM2: beforeCut.totalOrderedAreaM2,
+    netAreaM2: beforeCut.totalNetAreaM2,
+    materialPricePerM2: proj.config.materialPricePerM2,
+    underlayPricePerM2: proj.config.underlayPricePerM2,
+    installPricePerM2: proj.config.installPricePerM2,
+    transportCost: proj.config.transportCost,
+    discountAmount: proj.config.discountAmount,
+    vatRatePct: proj.config.vatRatePct,
+    hasRooms: proj.rooms.length > 0,
+  });
+
+  const env = buildBackupEnvelope({
+    projects: [proj],
+    activeProjectId: proj.id,
+    catalog: [],
+    customScenes: [],
+    schedules: [],
+    studio: createInitialStudioState(),
+  });
+  const exported = serializeAndValidateBackup(env);
+  assert.equal(exported.ok, true);
+  const restored = parseAndValidateBackup(exported.json!);
+  assert.equal(restored.ok, true);
+
+  const restoredProj = restored.envelope!.data.projects[0];
+  assert.equal(restoredProj.rooms[0].pileDirectionOverride, 'directional');
+  assert.equal(restoredProj.rooms[0].layingMode, 'wall_to_wall');
+  assert.equal(restoredProj.rooms[0].sourceSceneId, 'scene-majlis');
+  assert.equal(restoredProj.rooms[1].pileDirectionOverride, 'free');
+  assert.equal(restoredProj.rooms[1].layingMode, 'center_rug');
+
+  const afterCut = calculateProjectCutting(restoredProj.id, restoredProj.rooms, restoredProj.config, restoredProj.pieceStatuses);
+  const afterPrice = calculatePricing({
+    orderedAreaM2: afterCut.totalOrderedAreaM2,
+    netAreaM2: afterCut.totalNetAreaM2,
+    materialPricePerM2: restoredProj.config.materialPricePerM2,
+    underlayPricePerM2: restoredProj.config.underlayPricePerM2,
+    installPricePerM2: restoredProj.config.installPricePerM2,
+    transportCost: restoredProj.config.transportCost,
+    discountAmount: restoredProj.config.discountAmount,
+    vatRatePct: restoredProj.config.vatRatePct,
+    hasRooms: restoredProj.rooms.length > 0,
+  });
+
+  assert.equal(beforeCut.rooms[0].orderedAreaM2, 32);
+  assert.equal(beforeCut.rooms[1].orderedAreaM2, 24);
+  assert.deepEqual(afterCut, beforeCut);
+  assert.deepEqual(afterPrice, beforePrice);
+
+  // Invalid pileDirectionOverride must be rejected
+  const badProj = {
+    ...proj,
+    rooms: [{ ...proj.rooms[0], pileDirectionOverride: 'diagonal' }],
+  };
+  const badEnv = buildBackupEnvelope({
+    projects: [badProj as unknown as ProjectRecord],
+    activeProjectId: proj.id,
+    catalog: [],
+    customScenes: [],
+    schedules: [],
+    studio: createInitialStudioState(),
+  });
+  assert.equal(parseAndValidateBackup(JSON.stringify(badEnv)).ok, false);
+});
+
+test('F10: Unified upload/Base64/backup limits guarantee export cannot exceed restore limits', () => {
+  // Base64 length ceiling MUST accommodate a full MAX_IMAGE_RAW_BYTES binary payload + header
+  const base64ForMaxRaw = Math.ceil(MAX_IMAGE_RAW_BYTES / 3) * 4 + 'data:image/png;base64,'.length;
+  assert.ok(MAX_IMAGE_DATA_URL_LENGTH >= base64ForMaxRaw);
+  assert.equal(getMaxDataUrlLength(MAX_IMAGE_RAW_BYTES), MAX_IMAGE_DATA_URL_LENGTH);
+
+  // Exact UTF-8 byte counter matches TextEncoder on Arabic + ASCII + emoji
+  const sample = 'FloorPulse AI — مجلس فيلا الياسمين 🏠';
+  assert.equal(estimateUtf8Bytes(sample), new TextEncoder().encode(sample).byteLength);
+
+  // Export refuses oversized backups that exceed MAX_BACKUP_BYTES
+  const hugeText = 'x'.repeat(MAX_BACKUP_BYTES + 1024);
+  const env = buildBackupEnvelope({
+    projects: [],
+    activeProjectId: null,
+    catalog: [],
+    customScenes: [],
+    schedules: [],
+    studio: {
+      ...createInitialStudioState(),
+      customSceneName: hugeText,
+    },
+  });
+  const ser = serializeAndValidateBackup(env);
+  assert.equal(ser.ok, false);
+  assert.ok((ser.byteLength ?? 0) > MAX_BACKUP_BYTES);
+});
+
+test('F11: Unified image source policy accepts local assets/valid Base64 and rejects external/unsafe URLs across all entities', () => {
+  // All built-in seed assets must pass policy
+  for (const s of SEED_SCENES) {
+    assert.equal(isAllowedImageSource(s.imageUrl), true, `Scene image rejected: ${s.imageUrl}`);
+    assert.equal(isAllowedImageSource(s.thumbUrl), true, `Scene thumb rejected: ${s.thumbUrl}`);
+  }
+  for (const f of SEED_FURNITURE) {
+    assert.equal(isAllowedImageSource(f.imageUrl, { requireAlphaCapable: true }), true, `Furniture rejected: ${f.imageUrl}`);
+  }
+  for (const c of SEED_CATALOG) {
+    assert.equal(isAllowedImageSource(c.imageUrl), true, `Catalog image rejected: ${c.imageUrl}`);
+    assert.equal(isAllowedImageSource(c.textureUrl), true, `Catalog texture rejected: ${c.textureUrl}`);
+  }
+
+  // Valid Base64 PNG
+  const validPng = 'data:image/png;base64,iVBORw0KGgo=';
+  assert.equal(isAllowedImageSource(validPng), true);
+  assert.equal(isAllowedImageSource(validPng, { requireAlphaCapable: true }), true);
+  assert.equal(isAllowedImageSource('data:image/jpeg;base64,/9j/4AAQ', { requireAlphaCapable: true }), false);
+
+  // Disallowed URLs
+  const disallowed = [
+    'https://evil.example/carpet.png',
+    'http://evil.example/carpet.jpg',
+    '//cdn.example/carpet.webp',
+    'javascript:alert(1)',
+    'blob:https://app.local/123',
+    'file:///etc/passwd.png',
+    'data:text/html;base64,PHNjcmlwdD4=',
+    'data:image/svg+xml,<svg onload=alert(1)>',
+    'data:image/gif;base64,R0lGODlhAQABAAAAACw=',
+    '/assets/../secret.png',
+    '/assets/rooms/majlis.jpg?x=1',
+    'data:image/png;base64,' + 'A'.repeat(MAX_IMAGE_DATA_URL_LENGTH),
+  ];
+  for (const bad of disallowed) {
+    assert.equal(isAllowedImageSource(bad), false, `Disallowed URL was accepted: ${bad.slice(0, 60)}`);
+  }
+
+  const baseStudio = createInitialStudioState();
+  const makeEnv = (override: Partial<ReturnType<typeof buildBackupEnvelope>['data']>) =>
+    JSON.stringify(
+      buildBackupEnvelope({
+        projects: [],
+        activeProjectId: null,
+        catalog: [],
+        customScenes: [],
+        schedules: [],
+        studio: baseStudio,
+        ...override,
+      }),
+    );
+
+  // Reject external URL in catalog
+  assert.equal(
+    parseAndValidateBackup(
+      makeEnv({
+        catalog: [{ ...SEED_CATALOG[0], imageUrl: 'https://evil.example/a.jpg' }],
+      }),
+    ).ok,
+    false,
+  );
+  // Reject external URL in studio layerA textureUrl
+  assert.equal(
+    parseAndValidateBackup(
+      makeEnv({
+        studio: { ...baseStudio, layerA: { ...baseStudio.layerA, textureUrl: 'https://evil.example/t.jpg' } },
+      }),
+    ).ok,
+    false,
+  );
+  // Reject external URL in studio maskUrl
+  assert.equal(
+    parseAndValidateBackup(
+      makeEnv({
+        studio: { ...baseStudio, maskUrl: 'https://evil.example/m.png' },
+      }),
+    ).ok,
+    false,
+  );
+  // Reject external URL in studio prop
+  assert.equal(
+    parseAndValidateBackup(
+      makeEnv({
+        studio: {
+          ...baseStudio,
+          props: [
+            {
+              id: 'prop-1',
+              assetId: 'custom',
+              name: 'External Sofa',
+              imageUrl: 'https://evil.example/sofa.png',
+              x: 100,
+              y: 100,
+              width: 200,
+              height: 150,
+              scale: 1,
+              rotation: 0,
+              flipX: false,
+              zIndex: 1,
+              opacity: 1,
+              shadow: 0.4,
+              locked: false,
+            },
+          ],
+        },
+      }),
+    ).ok,
+    false,
+  );
+  // Reject external URL in project previewImageUrl
+  assert.equal(
+    parseAndValidateBackup(
+      makeEnv({
+        projects: [
+          {
+            id: 'p-img',
+            name: 'Proj',
+            clientName: '',
+            clientPhone: '',
+            status: 'مسودة',
+            notes: '',
+            config: {
+              rollWidthM: 4,
+              rollLengthM: 25,
+              allowAutoRotate: false,
+              patternRepeatM: 0,
+              cuttingAllowanceM: 0,
+              materialPricePerM2: 80,
+              underlayPricePerM2: 10,
+              installPricePerM2: 10,
+              transportCost: 0,
+              discountAmount: 0,
+              vatRatePct: 15,
+            },
+            rooms: [],
+            pieceStatuses: {},
+            previewImageUrl: 'https://evil.example/preview.png',
+            createdAt: '2026-12-18T10:00:00.000Z',
+            updatedAt: '2026-12-18T10:00:00.000Z',
+          },
+        ],
+      }),
+    ).ok,
+    false,
+  );
+  // Reject external URL in customScene
+  assert.equal(
+    parseAndValidateBackup(
+      makeEnv({
+        customScenes: [
+          {
+            ...SEED_SCENES[0],
+            id: 'custom-1',
+            isCustom: true,
+            imageUrl: 'https://evil.example/room.jpg',
+          },
+        ],
+      }),
+    ).ok,
+    false,
+  );
 });

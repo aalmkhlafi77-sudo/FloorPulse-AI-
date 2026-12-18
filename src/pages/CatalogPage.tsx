@@ -4,6 +4,7 @@ import { FloorPulseStore } from '../hooks/useFloorPulseStore';
 import { CatalogItem, MaterialCategory, PileDirection } from '../types';
 import { parseStrictNumber, isFiniteNonNegative, isFinitePositive } from '../engines/cutting/cuttingEngine';
 import { validateAndReadImageFile } from '../services/images/imageValidation';
+import { isAllowedImageSource } from '../services/images/imagePolicy';
 import { formatCurrency, formatNum, uid } from '../utils/format';
 
 interface CatalogPageProps {
@@ -84,6 +85,10 @@ export function CatalogPage({ store }: CatalogPageProps) {
     }
     if (pr === null || !isFiniteNonNegative(pr)) {
       setError('تكرار النقشة لا يمكن أن يكون سالباً.');
+      return;
+    }
+    if (!isAllowedImageSource(imageUrl, { allowEmpty: true })) {
+      setError('مصدر صورة الخامة غير مصرح به أو يتجاوز الحد المسموح.');
       return;
     }
 

@@ -1,13 +1,14 @@
-const ALLOWED_IMAGE_TYPES = new Set([
-  'image/png',
-  'image/jpeg',
-  'image/jpg',
-  'image/webp',
-  'image/svg+xml',
-]);
+import {
+  ALLOWED_IMAGE_MIME_TYPES,
+  ALPHA_CAPABLE_MIME_TYPES,
+  getMaxDataUrlLength,
+  isAllowedImageSource,
+  MAX_IMAGE_DIMENSION,
+  MAX_IMAGE_RAW_BYTES,
+} from './imagePolicy';
 
-const MAX_UPLOAD_BYTES = 12 * 1024 * 1024; // 12 MB
-const MAX_DIMENSION = 6000;
+const ALLOWED_IMAGE_TYPES = new Set<string>(ALLOWED_IMAGE_MIME_TYPES);
+const ALPHA_CAPABLE_TYPES = new Set<string>(ALPHA_CAPABLE_MIME_TYPES);
 
 export interface ValidatedImageResult {
   ok: boolean;
@@ -21,7 +22,8 @@ export async function validateAndReadImageFile(
   file: File,
   options: { requireAlphaCapable?: boolean; maxBytes?: number } = {},
 ): Promise<ValidatedImageResult> {
-  const maxBytes = options.maxBytes ?? MAX_UPLOAD_BYTES;
+  const maxBytes = options.maxBytes ?? MAX_IMAGE_RAW_BYTES;
+  const maxDataUrlLen = getMaxDataUrlLength(maxBytes);
 
   if (!ALLOWED_IMAGE_TYPES.has(file.type)) {
     return {
@@ -30,7 +32,7 @@ export async function validateAndReadImageFile(
     };
   }
 
-  if (options.requireAlphaCapable && file.type !== 'image/png' && file.type !== 'image/webp' && file.type !== 'image/svg+xml') {
+  if (options.requireAlphaCapable && !ALPHA_CAPABLE_TYPES.has(file.type)) {
     return {
       ok: false,
       error: 'هذا العنصر يتطلب صورة بخلفية شفافة (PNG أو WebP أو SVG).',
@@ -44,7 +46,7 @@ export async function validateAndReadImageFile(
   if (file.size > maxBytes) {
     return {
       ok: false,
-      error: `حجم الصورة (${(file.size / 1024 / 1024).toFixed(1)} MB) يتجاوز الحد الأقصى (${(maxBytes / 1024 / 1024).toFixed(0)} MB).`,
+      error: `حجم الصورة (${(file.size / 1024 / 1024).toFixed(1)} MB) يتجاوز الحد الأقصى (${(maxBytes / 1024 / 1024).toFixed(0)} MB) لضمان توافق النسخ الاحتياطي بعد ترميز Base64.`,
     };
   }
 
@@ -55,8 +57,18 @@ export async function validateAndReadImageFile(
     reader.readAsDataURL(file);
   });
 
-  if (!dataUrl || !dataUrl.startsWith('data:image/')) {
-    return { ok: false, error: 'تعذر قراءة محتوى ملف الصورة.' };
+  if (
+    !dataUrl ||
+    !isAllowedImageSource(dataUrl, {
+      allowEmpty: false,
+      requireAlphaCapable: options.requireAlphaCapable,
+      maxDataUrlLength: maxDataUrlLen,
+    })
+  ) {
+    return {
+      ok: false,
+      error: 'بيانات الصورة الناتجة بعد ترميز Base64 غير صالحة أو تتجاوز الحد المسموح به للاستعادة.',
+    };
   }
 
   // Decode check: ensures corrupted or misnamed files are rejected cleanly
@@ -71,10 +83,10 @@ export async function validateAndReadImageFile(
     return { ok: false, error: 'الملف المرفوع تالف أو لا يحتوي على بيانات صورة قابلة للفك.' };
   }
 
-  if (decoded.w > MAX_DIMENSION || decoded.h > MAX_DIMENSION) {
+  if (decoded.w > MAX_IMAGE_DIMENSION || decoded.h > MAX_IMAGE_DIMENSION) {
     return {
       ok: false,
-      error: `أبعاد الصورة (${decoded.w}×${decoded.h}) تتجاوز الحد الأقصى (${MAX_DIMENSION}px).`,
+      error: `أبعاد الصورة (${decoded.w}×${decoded.h}) تتجاوز الحد الأقصى (${MAX_IMAGE_DIMENSION}px).`,
     };
   }
 

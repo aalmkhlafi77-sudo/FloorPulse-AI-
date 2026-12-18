@@ -32,6 +32,7 @@ import { renderStudioCanvas, RenderResources } from '../engines/visualization/fl
 import { isPointInPolygon, screenToScene, ViewportTransform } from '../engines/visualization/homography';
 import { roomNetArea } from '../engines/cutting/cuttingEngine';
 import { validateAndReadImageFile } from '../services/images/imageValidation';
+import { isAllowedImageSource } from '../services/images/imagePolicy';
 import { formatArea, triggerDownload, uid } from '../utils/format';
 import { StudioControls } from '../components/studio/StudioControls';
 
@@ -40,6 +41,9 @@ interface StudioPageProps {
 }
 
 function loadImage(src: string): Promise<HTMLImageElement | null> {
+  if (!isAllowedImageSource(src, { allowEmpty: false })) {
+    return Promise.resolve(null);
+  }
   return new Promise((resolve) => {
     const img = new Image();
     img.onload = () => resolve(img);
