@@ -1,0 +1,377 @@
+import { ChangeEvent, FormEvent, useMemo, useState } from 'react';
+import { Plus, Search, Trash2, Pencil, Sparkles, Ruler, X } from 'lucide-react';
+import { FloorPulseStore } from '../hooks/useFloorPulseStore';
+import { CatalogItem, MaterialCategory, PileDirection } from '../types';
+import { parseStrictNumber, isFiniteNonNegative, isFinitePositive } from '../engines/cutting/cuttingEngine';
+import { validateAndReadImageFile } from '../services/images/imageValidation';
+import { formatCurrency, formatNum, uid } from '../utils/format';
+
+interface CatalogPageProps {
+  store: FloorPulseStore;
+}
+
+const CATEGORIES: MaterialCategory[] = ['سجاد', 'موكيت', 'باركيه', 'فينيل', 'عشب صناعي'];
+
+export function CatalogPage({ store }: CatalogPageProps) {
+  const { catalog, persistCatalog, updateStudio, updateActiveProject, setActivePage, pushToast } = store;
+
+  const [query, setQuery] = useState('');
+  const [catFilter, setCatFilter] = useState<string>('الكل');
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const [name, setName] = useState('');
+  const [sku, setSku] = useState('');
+  const [collection, setCollection] = useState('');
+  const [color, setColor] = useState('');
+  const [category, setCategory] = useState<MaterialCategory>('سجاد');
+  const [price, setPrice] = useState('85');
+  const [rollWidth, setRollWidth] = useState('4');
+  const [rollLength, setRollLength] = useState('25');
+  const [patternRepeat, setPatternRepeat] = useState('0');
+  const [pileDirection, setPileDirection] = useState<PileDirection>('directional');
+  const [specs, setSpecs] = useState('');
+  const [imageUrl, setImageUrl] = useState('');
+
+  const resetForm = () => {
+    setEditingId(null);
+    setName('');
+    setSku('');
+    setCollection('');
+    setColor('');
+    setCategory('سجاد');
+    setPrice('85');
+    setRollWidth('4');
+    setRollLength('25');
+    setPatternRepeat('0');
+    setPileDirection('directional');
+    setSpecs('');
+    setImageUrl('');
+    setError(null);
+  };
+
+  const handleImageUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const res = await validateAndReadImageFile(file);
+    if (!res.ok || !res.dataUrl) {
+      setError(res.error ?? 'فشل التحقق من الصورة.');
+      return;
+    }
+    setError(null);
+    setImageUrl(res.dataUrl);
+  };
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    const p = parseStrictNumber(price);
+    const rw = parseStrictNumber(rollWidth);
+    const rl = parseStrictNumber(rollLength);
+    const pr = parseStrictNumber(patternRepeat);
+
+    if (!name.trim()) {
+      setError('اسم المنتج/الخامة مطلوب.');
+      return;
+    }
+    if (p === null || !isFiniteNonNegative(p)) {
+      setError('السعر يجب أن يكون رقماً صالحاً غير سالب.');
+      return;
+    }
+    if (rw === null || !isFinitePositive(rw) || rl === null || !isFinitePositive(rl)) {
+      setError('عرض وطول الرول يجب أن يكونا أكبر من الصفر.');
+      return;
+    }
+    if (pr === null || !isFiniteNonNegative(pr)) {
+      setError('تكرار النقشة لا يمكن أن يكون سالباً.');
+      return;
+    }
+
+    setError(null);
+    const payload: CatalogItem = {
+      id: editingId ?? uid('mat'),
+      sku: sku.trim(),
+      name: name.trim(),
+      collection: collection.trim() || 'مجموعة خاصة',
+      color: color.trim() || '-',
+      category,
+      pricePerM2: p,
+      rollWidthM: rw,
+      rollLengthM: rl,
+      patternRepeatM: pr,
+      pileDirection,
+      specs: specs.trim(),
+      imageUrl: imageUrl || '/assets/textures/beige-loop-carpet.jpg',
+      textureUrl: imageUrl || '/assets/textures/beige-loop-carpet.jpg',
+      createdAt: new Date().toISOString(),
+    };
+
+    const next = editingId
+      ? catalog.map((item) => (item.id === editingId ? payload : item))
+      : [payload, ...catalog];
+
+    const ok = await persistCatalog(next);
+    if (ok) {
+      pushToast('success', editingId ? `تم تحديث الخامة "${payload.name}".` : `تمت إضافة الخامة "${payload.name}".`);
+      resetForm();
+    }
+  };
+
+  const startEdit = (item: CatalogItem) => {
+    setEditingId(item.id);
+    setName(item.name);
+    setSku(item.sku);
+    setCollection(item.collection);
+    setColor(item.color);
+    setCategory(item.category);
+    setPrice(String(item.pricePerM2));
+    setRollWidth(String(item.rollWidthM));
+    setRollLength(String(item.rollLengthM));
+    setPatternRepeat(String(item.patternRepeatM));
+    setPileDirection(item.pileDirection);
+    setSpecs(item.specs);
+    setImageUrl(item.imageUrl);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const applyToStudio = (item: CatalogItem) => {
+    updateStudio(
+      (prev) => ({
+        ...prev,
+        layerA: {
+          ...prev.layerA,
+          catalogItemId: item.id,
+          textureUrl: item.textureUrl || item.imageUrl,
+          name: item.name,
+          tileSizeM: item.patternRepeatM > 0 ? item.patternRepeatM : 1.2,
+          layingMode: prev.layerA.layingMode === 'blank' ? 'wall_to_wall' : prev.layerA.layingMode,
+        },
+      }),
+      true,
+    );
+    pushToast('success', `تم تطبيق "${item.name}" في الاستوديو.`);
+    setActivePage('studio');
+  };
+
+  const applyToCalculator = async (item: CatalogItem) => {
+    await updateActiveProject((p) => ({
+      ...p,
+      config: {
+        ...p.config,
+        rollWidthM: item.rollWidthM,
+        rollLengthM: item.rollLengthM,
+        patternRepeatM: item.patternRepeatM,
+        materialPricePerM2: item.pricePerM2,
+        allowAutoRotate: item.pileDirection === 'free',
+      },
+    }));
+    pushToast('success', `تم تطبيق مواصفات "${item.name}" في الحاسبة.`);
+    setActivePage('calculator');
+  };
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return catalog.filter((i) => {
+      if (catFilter !== 'الكل' && i.category !== catFilter) return false;
+      if (!q) return true;
+      return (
+        i.name.toLowerCase().includes(q) ||
+        i.sku.toLowerCase().includes(q) ||
+        i.collection.toLowerCase().includes(q) ||
+        i.color.toLowerCase().includes(q)
+      );
+    });
+  }, [catalog, query, catFilter]);
+
+  return (
+    <div className="mx-auto max-w-6xl space-y-5">
+      {/* Add / Edit Form */}
+      <section className="rounded-2xl border border-[var(--fp-border)] bg-[var(--fp-surface)] p-4 space-y-3">
+        <div className="flex items-center justify-between">
+          <h2 className="text-sm font-bold text-[var(--fp-gold)]">
+            {editingId ? 'تعديل خامة محفوظة' : 'إضافة منتج / خامة جديدة'}
+          </h2>
+          {editingId && (
+            <button
+              type="button"
+              onClick={resetForm}
+              className="flex items-center gap-1 text-xs text-[var(--fp-muted)] hover:text-[var(--fp-text)]"
+            >
+              <X className="h-3.5 w-3.5" /> إلغاء التعديل
+            </button>
+          )}
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-3" noValidate>
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+            <label className="space-y-1">
+              <span className="text-[11px] font-semibold text-[var(--fp-muted)]">اسم الموديل *</span>
+              <input value={name} onChange={(e) => setName(e.target.value)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs" placeholder="سجاد فاخر" />
+            </label>
+            <label className="space-y-1">
+              <span className="text-[11px] font-semibold text-[var(--fp-muted)]">رمز الصنف (SKU)</span>
+              <input value={sku} onChange={(e) => setSku(e.target.value)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num" placeholder="FP-101" />
+            </label>
+            <label className="space-y-1">
+              <span className="text-[11px] font-semibold text-[var(--fp-muted)]">المجموعة</span>
+              <input value={collection} onChange={(e) => setCollection(e.target.value)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs" placeholder="التراث" />
+            </label>
+            <label className="space-y-1">
+              <span className="text-[11px] font-semibold text-[var(--fp-muted)]">اللون</span>
+              <input value={color} onChange={(e) => setColor(e.target.value)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs" placeholder="بيج / ذهبي" />
+            </label>
+            <label className="space-y-1">
+              <span className="text-[11px] font-semibold text-[var(--fp-muted)]">التصنيف</span>
+              <select value={category} onChange={(e) => setCategory(e.target.value as MaterialCategory)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs">
+                {CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
+              </select>
+            </label>
+            <label className="space-y-1">
+              <span className="text-[11px] font-semibold text-[var(--fp-muted)]">السعر (SAR/m²)</span>
+              <input type="number" step="0.5" value={price} onChange={(e) => setPrice(e.target.value)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num" />
+            </label>
+            <label className="space-y-1">
+              <span className="text-[11px] font-semibold text-[var(--fp-muted)]">عرض الرول (m)</span>
+              <input type="number" step="0.1" value={rollWidth} onChange={(e) => setRollWidth(e.target.value)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num" />
+            </label>
+            <label className="space-y-1">
+              <span className="text-[11px] font-semibold text-[var(--fp-muted)]">طول الرول (m)</span>
+              <input type="number" step="0.5" value={rollLength} onChange={(e) => setRollLength(e.target.value)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num" />
+            </label>
+            <label className="space-y-1">
+              <span className="text-[11px] font-semibold text-[var(--fp-muted)]">تكرار النقشة (m)</span>
+              <input type="number" step="0.05" value={patternRepeat} onChange={(e) => setPatternRepeat(e.target.value)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num" />
+            </label>
+            <label className="space-y-1">
+              <span className="text-[11px] font-semibold text-[var(--fp-muted)]">اتجاه الوبرة</span>
+              <select value={pileDirection} onChange={(e) => setPileDirection(e.target.value as PileDirection)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs">
+                <option value="directional">مقيد الاتجاه</option>
+                <option value="bidirectional">ثنائي الاتجاه</option>
+                <option value="free">حر (يسمح بالتدوير)</option>
+              </select>
+            </label>
+            <label className="space-y-1 md:col-span-2">
+              <span className="text-[11px] font-semibold text-[var(--fp-muted)]">صورة الخامة (تُحفظ محلياً في IndexedDB)</span>
+              <input type="file" accept="image/png,image/jpeg,image/webp" onChange={handleImageUpload} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-1.5 text-xs" />
+            </label>
+          </div>
+
+          <input
+            value={specs}
+            onChange={(e) => setSpecs(e.target.value)}
+            placeholder="ملاحظات فنية (السماكة، الكثافة، مقاومة البقع...)"
+            className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-3 py-2 text-xs"
+          />
+
+          {error && <p role="alert" className="text-xs font-semibold text-red-400">{error}</p>}
+
+          <button type="submit" className="flex items-center gap-2 rounded-lg bg-[#0E7490] px-4 py-2 text-xs font-bold text-white hover:brightness-110">
+            <Plus className="h-4 w-4" />
+            <span>{editingId ? 'حفظ التعديلات' : 'حفظ الخامة في الكتالوج'}</span>
+          </button>
+        </form>
+      </section>
+
+      {/* Filters & Catalog Grid */}
+      <section className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap gap-1.5">
+            {['الكل', ...CATEGORIES].map((c) => (
+              <button
+                key={c}
+                type="button"
+                onClick={() => setCatFilter(c)}
+                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                  catFilter === c
+                    ? 'bg-[#0E7490] text-white'
+                    : 'bg-[var(--fp-surface)] border border-[var(--fp-border)] text-[var(--fp-muted)] hover:text-[var(--fp-text)]'
+                }`}
+              >
+                {c}
+              </button>
+            ))}
+          </div>
+
+          <label className="relative flex items-center">
+            <Search className="pointer-events-none absolute right-2.5 h-3.5 w-3.5 text-[var(--fp-muted)]" />
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="بحث بالاسم أو SKU..."
+              className="w-56 rounded-lg border border-[var(--fp-border)] bg-[var(--fp-surface)] py-1.5 pr-8 pl-3 text-xs"
+            />
+          </label>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+          {filtered.map((item) => (
+            <article
+              key={item.id}
+              className="flex flex-col overflow-hidden rounded-2xl border border-[var(--fp-border)] bg-[var(--fp-surface)]"
+            >
+              <img
+                src={item.imageUrl}
+                alt={item.name}
+                className="h-36 w-full object-cover bg-slate-800"
+                referrerPolicy="no-referrer"
+              />
+              <div className="flex flex-1 flex-col p-3.5 space-y-2">
+                <div>
+                  <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--fp-muted)]">
+                    <span>{item.category} · {item.collection}</span>
+                    {item.sku && <span className="font-num">{item.sku}</span>}
+                  </div>
+                  <h3 className="mt-0.5 text-sm font-bold">{item.name}</h3>
+                  <p className="mt-0.5 text-[11px] text-[var(--fp-muted)]">{item.specs || item.color}</p>
+                </div>
+
+                <div className="flex items-center justify-between border-t border-[var(--fp-border)] pt-2 text-xs">
+                  <span className="font-num font-bold text-[var(--fp-gold)]">{formatCurrency(item.pricePerM2)}</span>
+                  <span className="font-num text-[11px] text-[var(--fp-muted)]">
+                    {formatNum(item.rollWidthM, 1)}m × {formatNum(item.rollLengthM, 0)}m
+                  </span>
+                </div>
+
+                <div className="mt-auto grid grid-cols-2 gap-1.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => applyToStudio(item)}
+                    className="flex items-center justify-center gap-1 rounded-lg bg-[#F5C451] py-1.5 text-[11px] font-bold text-[#080F1D] hover:brightness-105"
+                  >
+                    <Sparkles className="h-3 w-3" /> للاستوديو
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyToCalculator(item)}
+                    className="flex items-center justify-center gap-1 rounded-lg border border-[var(--fp-border)] py-1.5 text-[11px] font-semibold hover:bg-slate-500/10"
+                  >
+                    <Ruler className="h-3 w-3 text-[var(--fp-cyan)]" /> للحاسبة
+                  </button>
+                </div>
+                <div className="flex items-center justify-end gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => startEdit(item)}
+                    className="flex items-center gap-1 text-[11px] text-[var(--fp-muted)] hover:text-[var(--fp-text)]"
+                  >
+                    <Pencil className="h-3 w-3" /> تعديل
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await persistCatalog(catalog.filter((x) => x.id !== item.id));
+                      pushToast('info', `تم حذف "${item.name}".`);
+                    }}
+                    className="flex items-center gap-1 text-[11px] text-red-400 hover:underline"
+                  >
+                    <Trash2 className="h-3 w-3" /> حذف
+                  </button>
+                </div>
+              </div>
+            </article>
+          ))}
+        </div>
+      </section>
+    </div>
+  );
+}

@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 260">
+  <defs>
+    <linearGradient id="stTop" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#3C3B3A"/><stop offset="100%" stop-color="#1A1918"/></linearGradient>
+    <linearGradient id="stLeg" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#A8822B"/><stop offset="50%" stop-color="#F1D374"/><stop offset="100%" stop-color="#9A7423"/></linearGradient>
+  </defs>
+  <ellipse cx="110" cy="238" rx="68" ry="11" fill="rgba(0,0,0,0.22)"/>
+  <ellipse cx="110" cy="226" rx="58" ry="12" fill="none" stroke="url(#stLeg)" stroke-width="5"/>
+  <line x1="58" y1="68" x2="54" y2="226" stroke="url(#stLeg)" stroke-width="6"/>
+  <line x1="162" y1="68" x2="166" y2="226" stroke="url(#stLeg)" stroke-width="6"/>
+  <line x1="110" y1="84" x2="110" y2="236" stroke="url(#stLeg)" stroke-width="6"/>
+  <ellipse cx="110" cy="68" rx="76" ry="22" fill="url(#stLeg)"/>
+  <ellipse cx="110" cy="62" rx="72" ry="20" fill="url(#stTop)"/>
+</svg>

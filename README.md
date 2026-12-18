@@ -1,11 +1,53 @@
-<div align="center">
+# FloorPulse AI
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+**تصميم وتطوير:** عبدالله المخلافي  
+تطبيق ويب محلي مستقل (React + TypeScript + Vite) لمعاينة السجاد والموكيت والأرضيات بالمنظور الهندسي، وحساب وقص الرولات الدقيقة، وإدارة الكتالوج والمشاريع وتتبع القطع برموز QR.
 
-  <h1>Built with AI Studio</h2>
+## التشغيل والبناء والاختبار
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+```bash
+npm install
+npm run dev      # خادم التطوير المحلي
+npm run build    # بناء الإنتاج
+npm run lint     # فحص TypeScript
+npx --yes tsx --test tests/floorpulse.test.ts  # تشغيل الاختبارات الوحدوية
+```
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+## بنية المشروع
 
-</div>
+```text
+public/assets/
+├── rooms/      # 8 مشاهد غرف محلية + صور مصغرة
+├── furniture/  # 16 عنصر أثاث بخلفية شفافة (4 PNG فوتوغرافية + 12 SVG معمارية)
+└── textures/   # 8 خامات أرضيات محلية (سجاد، موكيت، باركيه، فينيل، عشب صناعي)
+
+src/
+├── components/
+│   ├── layout/      # AppShell (شريط جانبي قابل للطي + قائمة جوال)
+│   ├── studio/      # StudioControls + AccordionGroup
+│   ├── calculator/  # CuttingDiagram (مخطط SVG قابل للتمرير والتكبير)
+│   └── common/      # QrImage + ToastBar
+├── engines/
+│   ├── cutting/        # محرك القص الهندسي النقي وحساب حرف L والرولات
+│   ├── pricing/        # محرك التسعير المالي والتقريب إلى منزلتين عشريتين
+│   └── visualization/  # solver الـ Homography + FloorRenderer على Canvas 2D
+├── services/
+│   ├── storage/     # IndexedDB مع معالجة الأخطاء ومعاملات ذرية + LocalStorage للتفضيلات
+│   ├── backup/      # تصدير/استعادة JSON بإصدار schemaVersion: 2 وترحيل V2
+│   └── images/      # التحقق من صيغ وحجم وأبعاد الصور المرفوعة
+├── pages/           # Dashboard, Studio, Calculator, Catalog, Projects, Tracking, Schedule, Settings
+├── hooks/           # useFloorPulseStore
+├── data/            # البيانات والأصول الأولية
+├── types/           # أنواع TypeScript الصريحة
+└── utils/           # أدوات QR وتنسيق الأرقام الإنجليزية
+tests/
+└── floorpulse.test.ts
+```
+
+## ملاحظات وحدود الإصدار المحلي
+
+- **التخزين:** محلي داخل المتصفح عبر IndexedDB (لا يتطلب خادماً خلفياً أو قاعدة بيانات مركزية أو مفاتيح API). لا يوجد تتبع متزامن بين الأجهزة في هذه المرحلة.
+- **الأثاث الجاهز:** يتضمن 4 قطع أثاث فوتوغرافية بخلفية شفافة حقيقية (PNG) مستخرجة من لوحة المرجع، و12 قطعة أثاث معمارية مظللة بخلفية شفافة (SVG). يمكن رفع أي قطع PNG/WebP إضافية من الجهاز.
+- **خوارزمية القص:** تستخدم خوارزمية مقارنة اتجاه دقيقة لكل غرفة على حدة (ليست تحسيناً شاملاً متقدماً لإعادة تجميع البواقي بين غرف مختلفة).
+- **المنظور وتحديد الأرضية:** تحديد حدود الأرضية وإسقاط المنظور (Homography) يتم يدوياً بدقة عبر مقابض تفاعلية دون ادعاء وجود كشف تلقائي بالذكاء الاصطناعي.
+- **النسخ الاحتياطي والترحيل:** يدعم استعادة ملفات `schemaVersion: 2` ذرياً (رفض الملف التالف مع إبقاء البيانات السابقة سليمة)، كما يدعم استيراد ملفات JSON المصدرة من نسخة V2 HTML السابقة.

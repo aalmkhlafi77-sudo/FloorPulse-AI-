@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 280">
+  <defs>
+    <linearGradient id="nv" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#22457D"/><stop offset="100%" stop-color="#0F254A"/></linearGradient>
+    <linearGradient id="nvd" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#1B3969"/><stop offset="100%" stop-color="#0B1C38"/></linearGradient>
+  </defs>
+  <ellipse cx="140" cy="252" rx="102" ry="14" fill="rgba(0,0,0,0.24)"/>
+  <line x1="76" y1="184" x2="62" y2="248" stroke="#D3AE56" stroke-width="9" stroke-linecap="round"/>
+  <line x1="204" y1="184" x2="218" y2="248" stroke="#D3AE56" stroke-width="9" stroke-linecap="round"/>
+  <line x1="100" y1="184" x2="94" y2="238" stroke="#A68537" stroke-width="7" stroke-linecap="round"/>
+  <line x1="180" y1="184" x2="186" y2="238" stroke="#A68537" stroke-width="7" stroke-linecap="round"/>
+  <path d="M52 132 C52 46 228 46 228 132 L228 182 L52 182 Z" fill="url(#nvd)" stroke="#09162D" stroke-width="2"/>
+  <rect x="44" y="128" width="32" height="58" rx="14" fill="url(#nv)" stroke="#09162D" stroke-width="2"/>
+  <rect x="204" y="128" width="32" height="58" rx="14" fill="url(#nv)" stroke="#09162D" stroke-width="2"/>
+  <rect x="64" y="140" width="152" height="36" rx="12" fill="url(#nv)" stroke="#0B1E3D" stroke-width="2"/>
+  <rect x="60" y="172" width="160" height="16" rx="4" fill="#D3AE56"/>
+</svg>

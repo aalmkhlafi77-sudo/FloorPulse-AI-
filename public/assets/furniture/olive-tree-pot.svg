@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 420">
+  <defs>
+    <linearGradient id="pot" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#B9ADA0"/><stop offset="45%" stop-color="#E2D9CE"/><stop offset="100%" stop-color="#9E9285"/></linearGradient>
+  </defs>
+  <ellipse cx="140" cy="398" rx="64" ry="12" fill="rgba(0,0,0,0.22)"/>
+  <path d="M84,284 L196,284 L182,390 Q140,404 98,390 Z" fill="url(#pot)" stroke="#887B6E" stroke-width="2"/>
+  <ellipse cx="140" cy="284" rx="56" ry="12" fill="#4E3829"/>
+  <path d="M138,284 Q134,210 144,142 M141,196 Q104,166 86,128 M142,172 Q178,144 198,112" stroke="#6E523A" stroke-width="10" stroke-linecap="round" fill="none"/>
+  <g opacity="0.92">
+    <ellipse cx="94" cy="118" rx="34" ry="22" fill="#5D7450"/><ellipse cx="136" cy="84" rx="44" ry="30" fill="#6F8760"/>
+    <ellipse cx="188" cy="108" rx="38" ry="24" fill="#526947"/><ellipse cx="118" cy="136" rx="36" ry="22" fill="#7C966B"/>
+    <ellipse cx="164" cy="142" rx="36" ry="22" fill="#607853"/><ellipse cx="152" cy="112" rx="38" ry="26" fill="#829D72"/>
+    <ellipse cx="78" cy="144" rx="28" ry="18" fill="#6E865F"/><ellipse cx="206" cy="136" rx="28" ry="18" fill="#667F58"/>
+  </g>
+</svg>

@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 200">
+  <defs>
+    <linearGradient id="oak" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#C89E68"/><stop offset="50%" stop-color="#DFBC8A"/><stop offset="100%" stop-color="#B98D56"/></linearGradient>
+    <linearGradient id="oakD" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#8B6336"/><stop offset="100%" stop-color="#5E4020"/></linearGradient>
+  </defs>
+  <ellipse cx="210" cy="176" rx="190" ry="12" fill="rgba(0,0,0,0.22)"/>
+  <polygon points="78,76 96,76 74,174 58,174" fill="url(#oakD)"/>
+  <polygon points="342,76 324,76 346,174 362,174" fill="url(#oakD)"/>
+  <rect x="96" y="136" width="228" height="10" rx="3" fill="#5A3C1E"/>
+  <polygon points="48,46 372,46 404,76 16,76" fill="url(#oak)" stroke="#9C7341" stroke-width="1.5"/>
+  <rect x="16" y="76" width="388" height="12" rx="3" fill="#8C6434"/>
+</svg>

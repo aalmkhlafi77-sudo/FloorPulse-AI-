@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 460 220">
+  <defs>
+    <linearGradient id="lin" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#EFEAE0"/><stop offset="100%" stop-color="#CEC4B2"/></linearGradient>
+    <linearGradient id="linD" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#DCD3C2"/><stop offset="100%" stop-color="#B9AE9A"/></linearGradient>
+  </defs>
+  <ellipse cx="230" cy="196" rx="212" ry="14" fill="rgba(0,0,0,0.20)"/>
+  <rect x="24" y="48" width="290" height="84" rx="14" fill="url(#linD)" stroke="#AEA28D" stroke-width="2"/>
+  <rect x="16" y="84" width="34" height="88" rx="10" fill="url(#lin)" stroke="#AEA28D" stroke-width="2"/>
+  <rect x="48" y="106" width="128" height="40" rx="10" fill="url(#lin)" stroke="#AEA28D" stroke-width="2"/>
+  <rect x="178" y="106" width="128" height="40" rx="10" fill="url(#lin)" stroke="#AEA28D" stroke-width="2"/>
+  <path d="M306 58 L420 58 Q436 58 436 74 L436 172 Q436 184 424 184 L306 184 Z" fill="url(#lin)" stroke="#AEA28D" stroke-width="2"/>
+  <rect x="306" y="106" width="126" height="54" rx="10" fill="url(#lin)" stroke="#AEA28D" stroke-width="2"/>
+  <rect x="48" y="146" width="384" height="28" rx="4" fill="url(#linD)" stroke="#AEA28D" stroke-width="1.5"/>
+  <rect x="32" y="174" width="398" height="12" rx="3" fill="#473326"/>
+  <rect x="64" y="64" width="46" height="42" rx="8" fill="#5D7466" stroke="#42554A" stroke-width="1.5"/>
+  <rect x="252" y="64" width="46" height="42" rx="8" fill="#8C7355" stroke="#6B563F" stroke-width="1.5"/>
+</svg>

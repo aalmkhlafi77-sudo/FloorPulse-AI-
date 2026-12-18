@@ -1,0 +1,1351 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FloorPulse AI V2 | استوديو السجاد والأرضيات والحساب الهندسي</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #080F1D;
+      --bg-surface: rgba(15, 23, 42, 0.82);
+      --bg-panel: #0B1325;
+      --border: rgba(248, 250, 252, 0.12);
+      --gold: #F5C451;
+      --cyan: #38BDF8;
+      --emerald: #10B981;
+      --danger: #EF4444;
+      --text: #F8FAFC;
+      --muted: #94A3B8;
+      --radius: 14px;
+    }
+
+    body.light-mode {
+      --bg: #F1F5F9;
+      --bg-surface: rgba(255, 255, 255, 0.92);
+      --bg-panel: #FFFFFF;
+      --border: rgba(15, 23, 42, 0.14);
+      --text: #0F172A;
+      --muted: #475569;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: 'Cairo', system-ui, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      line-height: 1.55;
+      overflow-x: hidden;
+      transition: background 0.25s, color 0.25s;
+    }
+
+    header {
+      padding: 12px 18px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(8, 15, 29, 0.92);
+      backdrop-filter: blur(12px);
+      position: sticky;
+      top: 0;
+      z-index: 60;
+    }
+    body.light-mode header { background: rgba(255, 255, 255, 0.94); }
+
+    .header-inner {
+      max-width: 1520px;
+      margin: 0 auto;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand-icon {
+      width: 40px; height: 40px; border-radius: 10px;
+      background: linear-gradient(135deg, #1E3A8A, var(--cyan));
+      display: grid; place-items: center; font-weight: 800; color: #fff;
+      box-shadow: 0 0 16px rgba(56, 189, 248, 0.35);
+    }
+    .brand h1 { font-size: 17px; font-weight: 800; color: var(--gold); line-height: 1.2; }
+    .brand p { font-size: 11px; color: var(--muted); }
+
+    nav.tabs {
+      display: flex; flex-wrap: wrap; gap: 6px;
+      max-width: 1520px; margin: 12px auto 0; padding: 0 16px;
+    }
+
+    .tab-btn {
+      background: rgba(255, 255, 255, 0.04); border: 1px solid var(--border);
+      color: var(--muted); padding: 8px 14px; border-radius: 10px; cursor: pointer;
+      font-family: inherit; font-weight: 700; font-size: 13px; transition: all 0.2s;
+    }
+    .tab-btn:hover { border-color: var(--cyan); color: var(--text); }
+    .tab-btn.active {
+      background: linear-gradient(135deg, #0E7490, #1D4ED8);
+      border-color: transparent; color: #fff;
+    }
+
+    main { max-width: 1520px; margin: 12px auto 32px; padding: 0 16px; }
+    .tab-content { display: none; }
+    .tab-content.active { display: block; }
+
+    /* ====== تخطيط الاستوديو 70% معاينة ثابتة / 30% تحكم قابل للتمرير ====== */
+    .studio-layout {
+      display: grid;
+      grid-template-columns: 7fr 3fr;
+      gap: 14px;
+      align-items: start;
+    }
+    .studio-layout.panel-hidden {
+      grid-template-columns: 1fr;
+    }
+    .studio-layout.panel-hidden .studio-sidebar {
+      display: none;
+    }
+
+    .studio-stage-wrap {
+      position: sticky;
+      top: 78px;
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .studio-toolbar {
+      display: flex; flex-wrap: wrap; gap: 6px; justify-content: space-between; align-items: center;
+    }
+
+    .viz-stage {
+      position: relative;
+      width: 100%;
+      height: 62vh;
+      min-height: 360px;
+      max-height: 680px;
+      border-radius: 12px;
+      overflow: hidden;
+      background: #050A14;
+      border: 1px solid var(--border);
+      user-select: none;
+      touch-action: none;
+    }
+    .viz-stage.fullscreen {
+      position: fixed !important;
+      inset: 0 !important;
+      width: 100vw !important;
+      height: 100vh !important;
+      max-height: none !important;
+      z-index: 200;
+      border-radius: 0;
+    }
+
+    canvas#virtualRoomCanvas {
+      position: absolute; inset: 0; width: 100%; height: 100%; display: block;
+    }
+
+    .split-line {
+      position: absolute; top: 0; bottom: 0; left: 50%; width: 3px;
+      background: var(--gold); z-index: 15; pointer-events: none;
+      box-shadow: 0 0 12px rgba(245, 196, 81, 0.85);
+    }
+    .split-handle {
+      position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+      width: 36px; height: 36px; border-radius: 50%; background: var(--gold);
+      color: #080F1D; display: grid; place-items: center; font-weight: 800; font-size: 14px;
+    }
+    .split-badge {
+      position: absolute; top: 10px; z-index: 16;
+      background: rgba(8, 15, 29, 0.86); border: 1px solid var(--border);
+      color: #fff; padding: 4px 10px; border-radius: 8px;
+      font-size: 11px; font-weight: 700; pointer-events: none;
+    }
+    .split-badge.left { left: 10px; color: var(--cyan); }
+    .split-badge.right { right: 10px; color: var(--gold); }
+
+    .area-pill {
+      position: absolute; bottom: 10px; left: 10px; z-index: 16;
+      background: rgba(8, 15, 29, 0.88); border: 1px solid rgba(56, 189, 248, 0.4);
+      color: #fff; padding: 4px 10px; border-radius: 999px; font-size: 11px; font-weight: 700;
+      pointer-events: none;
+    }
+
+    .studio-sidebar {
+      max-height: calc(100vh - 96px);
+      overflow-y: auto;
+      padding-left: 4px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .glass-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px;
+      margin-bottom: 14px;
+    }
+
+    .section-title {
+      font-size: 14px; font-weight: 800; color: var(--gold); margin-bottom: 10px;
+      display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;
+    }
+
+    .grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 10px; }
+    .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: 8px; }
+
+    label { display: block; font-size: 12px; color: var(--muted); font-weight: 600; margin-bottom: 3px; }
+
+    .fp-input, select {
+      width: 100%; padding: 8px 10px; border-radius: 8px;
+      border: 1px solid var(--border);
+      background: rgba(8, 15, 29, 0.85); color: #F8FAFC;
+      font-family: inherit; font-size: 13px;
+    }
+    body.light-mode .fp-input, body.light-mode select {
+      background: #F8FAFC; color: #0F172A;
+    }
+
+    .btn {
+      padding: 7px 12px; border-radius: 8px; border: 1px solid transparent; cursor: pointer;
+      font-family: inherit; font-weight: 700; font-size: 12px; transition: all 0.15s;
+      display: inline-flex; align-items: center; gap: 5px; justify-content: center;
+    }
+    .btn-primary { background: linear-gradient(135deg, #0E7490, #2563EB); color: #fff; }
+    .btn-gold { background: var(--gold); color: #080F1D; }
+    .btn-emerald { background: var(--emerald); color: #080F1D; }
+    .btn-danger { background: var(--danger); color: #fff; }
+    .btn-ghost { background: rgba(255, 255, 255, 0.06); color: var(--text); border-color: var(--border); }
+    .btn-ghost.active { border-color: var(--gold); color: var(--gold); background: rgba(245, 196, 81, 0.14); }
+
+    .list-row {
+      display: flex; justify-content: space-between; align-items: center; gap: 8px;
+      padding: 9px 12px; border-radius: 10px; margin-bottom: 6px;
+      background: rgba(255, 255, 255, 0.04); border: 1px solid var(--border); font-size: 13px;
+      flex-wrap: wrap;
+    }
+
+    .stat-box {
+      background: rgba(8, 15, 29, 0.65); border: 1px solid var(--border);
+      border-radius: 10px; padding: 10px;
+    }
+    body.light-mode .stat-box { background: #F8FAFC; }
+    .stat-box .lbl { font-size: 11px; color: var(--muted); }
+    .stat-box .val { font-size: 17px; font-weight: 800; color: var(--cyan); }
+    .stat-box.total .val { color: var(--gold); }
+
+    canvas#cutCanvas {
+      width: 100%; background: #050A14; border-radius: 10px;
+      border: 1px solid var(--border); margin-top: 10px; display: block;
+    }
+
+    .catalog-grid {
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 12px;
+    }
+    .cat-card {
+      background: rgba(255, 255, 255, 0.04); border: 1px solid var(--border);
+      border-radius: 12px; overflow: hidden; display: flex; flex-direction: column;
+    }
+    .cat-card img, .cat-placeholder {
+      width: 100%; height: 120px; object-fit: cover; background: #0F172A;
+      display: grid; place-items: center; font-size: 12px; color: var(--muted);
+    }
+
+    .pattern-strip {
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); gap: 6px;
+    }
+    .pat-chip {
+      border: 2px solid var(--border); border-radius: 8px; overflow: hidden;
+      background: rgba(255,255,255,0.04); cursor: pointer; padding: 0; color: var(--text);
+      font-size: 10px; font-family: inherit;
+    }
+    .pat-chip.active { border-color: var(--gold); }
+    .pat-chip img { width: 100%; height: 42px; object-fit: cover; display: block; }
+    .pat-chip span { display: block; padding: 2px 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    .qr-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }
+    .qr-card {
+      background: rgba(255,255,255,0.04); border: 1px solid var(--border);
+      border-radius: 12px; padding: 12px; text-align: center;
+    }
+
+    footer {
+      text-align: center; padding: 16px; color: var(--muted); font-size: 12px;
+      border-top: 1px solid var(--border);
+    }
+    footer a { color: var(--gold); text-decoration: none; font-weight: 700; }
+
+    @media (max-width: 980px) {
+      .studio-layout { grid-template-columns: 1fr; }
+      .studio-stage-wrap { position: sticky; top: 68px; z-index: 40; }
+      .viz-stage { height: 38vh; min-height: 250px; }
+      .studio-sidebar { max-height: none; overflow: visible; }
+    }
+
+    @media print {
+      header, nav.tabs, .no-print, footer { display: none !important; }
+      body { background: #fff !important; color: #000 !important; }
+      .glass-card { background: #fff !important; border: 1px solid #cbd5e1 !important; color: #000 !important; }
+      .tab-content { display: none !important; }
+      .tab-content.active { display: block !important; }
+    }
+  </style>
+</head>
+<body>
+
+<header>
+  <div class="header-inner">
+    <div class="brand">
+      <div class="brand-icon">FP</div>
+      <div>
+        <h1>FloorPulse AI V2</h1>
+        <p>استوديو المحاكاة المكانية • محرك حساب وقص الرولات الهندسي • IndexedDB • النسخ الاحتياطي الآمن</p>
+      </div>
+    </div>
+    <div class="no-print" style="display:flex; gap:6px; flex-wrap:wrap;">
+      <button type="button" class="btn btn-ghost" onclick="toggleTheme()">تبديل الوضع (داكن / نهاري)</button>
+      <button type="button" class="btn btn-ghost" onclick="exportFullBackup()">تصدير نسخة كاملة</button>
+      <label class="btn btn-ghost" style="margin:0; cursor:pointer;">
+        استيراد نسخة
+        <input type="file" accept=".json" style="display:none;" onchange="importFullBackup(event)" />
+      </label>
+      <button type="button" class="btn btn-gold" onclick="window.print()">طباعة / PDF</button>
+    </div>
+  </div>
+</header>
+
+<nav class="tabs no-print">
+  <button type="button" class="tab-btn active" onclick="switchTab('studio', this)">استوديو المعاينة المكانية</button>
+  <button type="button" class="tab-btn" onclick="switchTab('calculator', this)">حاسبة القص الهندسية</button>
+  <button type="button" class="tab-btn" onclick="switchTab('catalog', this)">مكتبة الخامات</button>
+  <button type="button" class="tab-btn" onclick="switchTab('qr', this)">تتبع القص (QR)</button>
+  <button type="button" class="tab-btn" onclick="switchTab('schedule', this)">التركيب والضمان</button>
+</nav>
+
+<main>
+  <!-- 1) استوديو المعاينة المكانية (70% / 30%) -->
+  <section id="tab-studio" class="tab-content active">
+    <div id="studioLayout" class="studio-layout">
+      <!-- شاشة المعاينة الثابتة -->
+      <div class="studio-stage-wrap">
+        <div class="studio-toolbar no-print">
+          <div style="display:flex; gap:5px; flex-wrap:wrap;">
+            <button type="button" class="btn btn-ghost active" id="toolSelectMode" onclick="setCanvasTool('split')">شريط المقارنة</button>
+            <button type="button" class="btn btn-ghost" id="toolPolyMode" onclick="setCanvasTool('poly')">تحديد الأرضية (نقاط)</button>
+            <button type="button" class="btn btn-ghost" id="toolPropMode" onclick="setCanvasTool('prop')">تحريك الأثاث</button>
+            <button type="button" class="btn btn-ghost" id="toolPanMode" onclick="setCanvasTool('pan')">تحريك المشهد</button>
+          </div>
+          <div style="display:flex; gap:5px; flex-wrap:wrap;">
+            <button type="button" class="btn btn-ghost" onclick="undoStudio()" title="تراجع">تراجع</button>
+            <button type="button" class="btn btn-ghost" onclick="redoStudio()" title="إعادة">إعادة</button>
+            <button type="button" class="btn btn-ghost" onclick="toggleStudioPanel()" id="togglePanelBtn">إخفاء اللوحة</button>
+            <button type="button" class="btn btn-ghost" onclick="toggleFullscreenStage()">ملء الشاشة</button>
+            <button type="button" class="btn btn-emerald" onclick="exportPreviewImage()">تصدير PNG</button>
+          </div>
+        </div>
+
+        <div class="viz-stage" id="vizStage">
+          <canvas id="virtualRoomCanvas" width="1200" height="680"></canvas>
+          <div class="split-line" id="splitLine"><div class="split-handle">⇄</div></div>
+          <div class="split-badge left" id="splitLabelLeft">قبل التركيب</div>
+          <div class="split-badge right" id="splitLabelRight">بعد التركيب (A)</div>
+          <div class="area-pill" id="virtualAreaPill">24.00 m²</div>
+        </div>
+
+        <div class="no-print" style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; font-size:12px;">
+          <span>وضع المقارنة:</span>
+          <select id="compareModeSelect" class="fp-input" style="width:auto;" onchange="setCompareMode(this.value)">
+            <option value="before_after">قبل / بعد (فاصل)</option>
+            <option value="two_models">مقارنة موديلين (A vs B)</option>
+            <option value="single">معاينة منفردة</option>
+          </select>
+          <button type="button" class="btn btn-ghost" id="switchTargetBtn" style="display:none;" onclick="toggleTargetSide()">التطبيق على: الجانب A</button>
+          <span style="margin-right:auto; color:var(--muted);">تكبير المشهد: <strong id="zoomReadout">100%</strong></span>
+          <input type="range" min="100" max="250" value="100" style="width:110px;" oninput="setStageZoom(this.value)" />
+        </div>
+      </div>
+
+      <!-- لوحة التخصيص القابلة للتمرير المستقل -->
+      <aside class="studio-sidebar no-print">
+        <div class="glass-card" style="margin:0;">
+          <div class="section-title">1. المشهد والغرفة</div>
+          <label>رفع صورة حقيقية لغرفة العميل</label>
+          <input type="file" accept="image/*" class="fp-input" onchange="uploadRoomImage(event)" />
+          <div class="grid-2" style="margin-top:8px;">
+            <div>
+              <label>طول الغرفة (m)</label>
+              <input id="vRoomLen" type="number" step="0.1" min="0.5" value="6" class="fp-input" oninput="renderStudio()" />
+            </div>
+            <div>
+              <label>عرض الغرفة (m)</label>
+              <input id="vRoomWid" type="number" step="0.1" min="0.5" value="4" class="fp-input" oninput="renderStudio()" />
+            </div>
+          </div>
+          <button type="button" class="btn btn-ghost" style="width:100%; margin-top:8px;" onclick="resetFloorPolygon()">إعادة ضبط نقاط الأرضية (4 زوايا)</button>
+        </div>
+
+        <div class="glass-card" style="margin:0;">
+          <div class="section-title">2. الخامة والمنظور والإزاحة</div>
+          <div id="studioCatalogPatterns" class="pattern-strip" style="margin-bottom:8px;"></div>
+          <label>شفافية الخامة: <span id="opVal">88%</span></label>
+          <input type="range" min="20" max="100" value="88" style="width:100%;" oninput="setVizParam('opacity', this.value)" />
+          <label>تكرار النقشة (px): <span id="sizeVal">84</span></label>
+          <input type="range" min="32" max="200" value="84" style="width:100%;" oninput="setVizParam('size', this.value)" />
+          <label>تدوير النقشة: <span id="rotVal">0°</span></label>
+          <input type="range" min="-180" max="180" value="0" style="width:100%;" oninput="setVizParam('rotate', this.value)" />
+          <label>إزاحة أفقية / رأسية: <span id="offVal">0, 0</span></label>
+          <div class="grid-2">
+            <button type="button" class="btn btn-ghost" onclick="nudgeCarpet(-12, 0)">يسار</button>
+            <button type="button" class="btn btn-ghost" onclick="nudgeCarpet(12, 0)">يمين</button>
+            <button type="button" class="btn btn-ghost" onclick="nudgeCarpet(0, -12)">أعلى</button>
+            <button type="button" class="btn btn-ghost" onclick="nudgeCarpet(0, 12)">أسفل</button>
+          </div>
+          <div style="display:flex; gap:6px; margin-top:8px;">
+            <button type="button" class="btn btn-ghost" id="multiplyBtn" style="flex:1;" onclick="toggleMultiply()">دمج الظلال (Multiply)</button>
+            <button type="button" class="btn btn-ghost" onclick="nudgeCarpet(0, 0, true)">توسيط</button>
+          </div>
+        </div>
+
+        <div class="glass-card" style="margin:0;">
+          <div class="section-title">3. الأثاث الشفاف (PNG / WebP)</div>
+          <label>إضافة قطعة أثاث مفرغة الخلفية</label>
+          <input type="file" accept="image/png,image/webp" class="fp-input" onchange="uploadFurniturePng(event)" />
+          <div class="grid-2" style="margin-top:8px;">
+            <button type="button" class="btn btn-ghost" onclick="transformSelectedProp('flip')">قلب أفقي</button>
+            <button type="button" class="btn btn-ghost" onclick="transformSelectedProp('front')">تقديم للأمام</button>
+            <button type="button" class="btn btn-ghost" onclick="transformSelectedProp('scaleUp')">تكبير +</button>
+            <button type="button" class="btn btn-ghost" onclick="transformSelectedProp('scaleDown')">تصغير -</button>
+            <button type="button" class="btn btn-danger" style="grid-column:span 2;" onclick="transformSelectedProp('delete')">حذف القطعة المحددة</button>
+          </div>
+          <label style="margin-top:8px;">قناع أثاث كامل فوق السجاد (PNG Mask)</label>
+          <input type="file" accept="image/png,image/webp" class="fp-input" onchange="uploadPngMask(event)" />
+        </div>
+
+        <button type="button" class="btn btn-gold" style="width:100%; padding:10px;" onclick="sendStudioToCalculator()">إرسال أبعاد الغرفة إلى الحاسبة الهندسية</button>
+      </aside>
+    </div>
+  </section>
+
+  <!-- 2) حاسبة القص الهندسية -->
+  <section id="tab-calculator" class="tab-content">
+    <div class="glass-card">
+      <div class="section-title">إعدادات المشروع والتسعير</div>
+      <div class="grid-4">
+        <div><label>اسم المشروع</label><input id="projectName" class="fp-input" value="مجلس فيلا الياسمين" oninput="calculate()" /></div>
+        <div><label>عرض الرول (m)</label><input id="rollWidth" type="number" step="0.01" min="0.5" value="4" class="fp-input" oninput="calculate()" /></div>
+        <div><label>اتجاه القص</label>
+          <select id="cutDirection" class="fp-input" onchange="calculate()">
+            <option value="fixed">مقيد باتجاه الوبرة</option>
+            <option value="auto">تدوير تلقائي لتقليل الهدر</option>
+          </select>
+        </div>
+        <div><label>سعر المتر للسجاد (SAR)</label><input id="pricePerMeter" type="number" step="0.5" min="0" value="85" class="fp-input" oninput="calculate()" /></div>
+        <div><label>اللباد للمتر (SAR)</label><input id="underlayPrice" type="number" step="0.5" min="0" value="15" class="fp-input" oninput="calculate()" /></div>
+        <div><label>التركيب للمتر (SAR)</label><input id="installPrice" type="number" step="0.5" min="0" value="12" class="fp-input" oninput="calculate()" /></div>
+        <div><label>مصاريف النقل (SAR)</label><input id="transportCost" type="number" step="1" min="0" value="250" class="fp-input" oninput="calculate()" /></div>
+        <div><label>الخصم (SAR)</label><input id="discountVal" type="number" step="1" min="0" value="0" class="fp-input" oninput="calculate()" /></div>
+        <div><label>الضريبة (%)</label><input id="vatRate" type="number" step="1" min="0" max="100" value="15" class="fp-input" oninput="calculate()" /></div>
+      </div>
+    </div>
+
+    <div class="glass-card">
+      <div class="section-title">إضافة غرفة (مستطيلة أو حرف L بأبعاد دقيقة)</div>
+      <div class="grid-4 no-print">
+        <div><label>اسم الغرفة</label><input id="roomName" class="fp-input" placeholder="صالة L" /></div>
+        <div><label>الطول الكلي (m)</label><input id="roomLen" type="number" step="0.1" min="0.1" class="fp-input" placeholder="7" /></div>
+        <div><label>العرض الكلي (m)</label><input id="roomWid" type="number" step="0.1" min="0.1" class="fp-input" placeholder="5" /></div>
+        <div><label>الشكل</label>
+          <select id="roomShapeInput" class="fp-input" onchange="toggleCutoutFields(this.value)">
+            <option value="rect">مستطيلة / مربعة</option>
+            <option value="lshape">حرف L (اقتطاع دقيق)</option>
+          </select>
+        </div>
+        <div id="cutoutLenWrap" style="display:none;"><label>طول الجزء المقتطع (m)</label><input id="cutLen" type="number" step="0.1" min="0" value="0" class="fp-input" /></div>
+        <div id="cutoutWidWrap" style="display:none;"><label>عرض الجزء المقتطع (m)</label><input id="cutWid" type="number" step="0.1" min="0" value="0" class="fp-input" /></div>
+      </div>
+      <div class="no-print" style="margin-top:10px; display:flex; gap:8px; flex-wrap:wrap;">
+        <button type="button" class="btn btn-primary" onclick="addRoom()">إضافة الغرفة</button>
+        <button type="button" class="btn btn-ghost" onclick="runMandatoryMathTests()">تشغيل الاختبارات الحسابية الـ 5</button>
+      </div>
+      <div id="roomsList" style="margin-top:12px;"></div>
+    </div>
+
+    <div class="glass-card">
+      <div class="section-title">
+        <span>ملخص الكميات والتكلفة ومخطط القص الهندسي</span>
+        <button type="button" class="btn btn-emerald no-print" onclick="sendQuoteWhatsApp()">إرسال عبر واتساب</button>
+      </div>
+      <div class="grid-4" id="summaryGrid"></div>
+      <canvas id="cutCanvas" width="1000" height="320"></canvas>
+    </div>
+  </section>
+
+  <!-- 3) مكتبة الخامات -->
+  <section id="tab-catalog" class="tab-content">
+    <div class="glass-card">
+      <div class="section-title">إضافة خامة جديدة</div>
+      <form id="catalogForm" onsubmit="addCatalogItem(event)" class="grid-4">
+        <div><label>اسم الموديل</label><input id="catName" class="fp-input" required placeholder="خاشع 20" /></div>
+        <div><label>رمز الصنف (SKU)</label><input id="catSku" class="fp-input" placeholder="KH-20" /></div>
+        <div><label>التصنيف</label>
+          <select id="catCategory" class="fp-input">
+            <option>سجاد وموكيت</option><option>باركيه</option><option>فينيل</option><option>عشب صناعي</option>
+          </select>
+        </div>
+        <div><label>السعر (SAR/m²)</label><input id="catPrice" type="number" step="0.5" min="0" required class="fp-input" /></div>
+        <div><label>عرض الرول (m)</label><input id="catRollWidth" type="number" step="0.01" min="0.5" value="4" required class="fp-input" /></div>
+        <div style="grid-column:span 2;"><label>صورة الخامة (تُحفظ في IndexedDB)</label><input id="catImage" type="file" accept="image/*" class="fp-input" /></div>
+        <div style="display:flex; align-items:flex-end;"><button type="submit" class="btn btn-primary" style="width:100%;">حفظ الخامة</button></div>
+      </form>
+    </div>
+    <div class="glass-card">
+      <div class="section-title">
+        <span>الخامات المحفوظة (<span id="catalogCount">0</span>)</span>
+        <input id="catalogSearch" class="fp-input" style="max-width:240px;" placeholder="بحث بالاسم أو الرمز..." oninput="renderCatalog()" />
+      </div>
+      <div id="catalogGrid" class="catalog-grid"></div>
+    </div>
+  </section>
+
+  <!-- 4) تتبع القص (QR) -->
+  <section id="tab-qr" class="tab-content">
+    <div class="glass-card">
+      <div class="section-title">
+        <span>بطاقات تتبع القص المحلية (تحديث فوري داخل المتصفح)</span>
+        <button type="button" class="btn btn-ghost no-print" onclick="renderQR()">تحديث</button>
+      </div>
+      <div id="qrGrid" class="qr-grid"></div>
+    </div>
+  </section>
+
+  <!-- 5) التركيب والضمان -->
+  <section id="tab-schedule" class="tab-content">
+    <div class="glass-card">
+      <div class="section-title">جدولة موعد تركيب وشهادة ضمان</div>
+      <form onsubmit="addSchedule(event)" class="grid-4">
+        <div><label>اسم العميل</label><input id="schClient" class="fp-input" required /></div>
+        <div><label>رقم الجوال</label><input id="schPhone" class="fp-input" required placeholder="9665XXXXXXXX" /></div>
+        <div><label>تاريخ التركيب</label><input id="schDate" type="date" class="fp-input" required /></div>
+        <div><label>الفريق</label><input id="schTeam" class="fp-input" value="Team A" /></div>
+        <div><label>الضمان (سنوات)</label><input id="schWarranty" type="number" min="1" value="5" class="fp-input" /></div>
+        <div style="display:flex; align-items:flex-end;"><button type="submit" class="btn btn-gold" style="width:100%;">حفظ الموعد</button></div>
+      </form>
+    </div>
+    <div class="glass-card">
+      <div class="section-title">المواعيد المسجلة</div>
+      <div id="scheduleList"></div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  FloorPulse AI V2 — تصميم وتطوير <a href="https://almkhlafi.carpetbazar.org/" target="_blank">عبدالله المخلافي</a> • يعمل محلياً بالكامل دون خادم خارجي.
+</footer>
+
+<script>
+  'use strict';
+
+  /* ====== IndexedDB + إدارة الحالة الآمنة ====== */
+  const DB_NAME = 'FloorPulseDB_V2';
+  const STORE_NAME = 'app_data';
+  let dbPromise = null;
+
+  function openDB() {
+    if (dbPromise) return dbPromise;
+    dbPromise = new Promise((resolve) => {
+      const req = indexedDB.open(DB_NAME, 1);
+      req.onupgradeneeded = (e) => {
+        const db = e.target.result;
+        if (!db.objectStoreNames.contains(STORE_NAME)) db.createObjectStore(STORE_NAME);
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    });
+    return dbPromise;
+  }
+
+  async function dbSet(key, val) {
+    const db = await openDB();
+    if (!db) { try { localStorage.setItem(key, JSON.stringify(val)); } catch {} return; }
+    return new Promise((res) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).put(val, key);
+      tx.oncomplete = () => res(true);
+      tx.onerror = () => res(false);
+    });
+  }
+
+  async function dbGet(key, fallback) {
+    const db = await openDB();
+    if (!db) {
+      try { const raw = localStorage.getItem(key); return raw ? JSON.parse(raw) : fallback; } catch { return fallback; }
+    }
+    return new Promise((res) => {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const req = tx.objectStore(STORE_NAME).get(key);
+      req.onsuccess = () => res(req.result !== undefined ? req.result : fallback);
+      req.onerror = () => res(fallback);
+    });
+  }
+
+  const state = {
+    rooms: [{ id: 'r1', name: 'المجلس الرئيسي', len: 6, wid: 4, shape: 'rect', cutLen: 0, cutWid: 0, status: 'قيد الانتظار' }],
+    catalog: [],
+    schedules: [],
+    lastSummary: {},
+    studio: {
+      tool: 'split',
+      compareMode: 'before_after',
+      targetSide: 'A',
+      splitRatio: 0.5,
+      zoom: 1,
+      panX: 0,
+      panY: 0,
+      opacity: 0.88,
+      patSize: 84,
+      rotate: 0,
+      offsetX: 0,
+      offsetY: 0,
+      multiply: false,
+      floorPoly: [
+        { x: 180, y: 260 },
+        { x: 1020, y: 260 },
+        { x: 1140, y: 640 },
+        { x: 60, y: 640 }
+      ],
+      props: [],
+      selectedPropId: null
+    },
+    history: [],
+    historyIdx: -1
+  };
+
+  let bgImageObj = null;
+  let maskImageObj = null;
+  let patternImgA = null;
+  let patternImgB = null;
+  let draggingNode = null;
+  let dragStart = null;
+
+  function uid(prefix = 'id') {
+    return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  }
+
+  function el(tag, attrs = {}, text = '') {
+    const node = document.createElement(tag);
+    Object.entries(attrs).forEach(([k, v]) => {
+      if (k === 'class') node.className = v;
+      else if (k === 'style') node.style.cssText = v;
+      else node.setAttribute(k, v);
+    });
+    if (text) node.textContent = text;
+    return node;
+  }
+
+  function pushHistory() {
+    const snap = JSON.stringify({
+      floorPoly: state.studio.floorPoly,
+      offsetX: state.studio.offsetX,
+      offsetY: state.studio.offsetY,
+      rotate: state.studio.rotate,
+      patSize: state.studio.patSize,
+      props: state.studio.props.map(({ id, x, y, scale, flipX, z }) => ({ id, x, y, scale, flipX, z }))
+    });
+    state.history = state.history.slice(0, state.historyIdx + 1);
+    state.history.push(snap);
+    if (state.history.length > 25) state.history.shift();
+    state.historyIdx = state.history.length - 1;
+  }
+
+  function undoStudio() {
+    if (state.historyIdx <= 0) return;
+    state.historyIdx--;
+    applyHistorySnap(state.history[state.historyIdx]);
+  }
+
+  function redoStudio() {
+    if (state.historyIdx >= state.history.length - 1) return;
+    state.historyIdx++;
+    applyHistorySnap(state.history[state.historyIdx]);
+  }
+
+  function applyHistorySnap(json) {
+    try {
+      const s = JSON.parse(json);
+      state.studio.floorPoly = s.floorPoly;
+      state.studio.offsetX = s.offsetX;
+      state.studio.offsetY = s.offsetY;
+      state.studio.rotate = s.rotate;
+      state.studio.patSize = s.patSize;
+      renderStudio();
+    } catch {}
+  }
+
+  function toggleTheme() { document.body.classList.toggle('light-mode'); }
+
+  function switchTab(id, btn) {
+    document.querySelectorAll('.tab-content').forEach(t => t.classList.remove('active'));
+    document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+    document.getElementById('tab-' + id).classList.add('active');
+    if (btn) btn.classList.add('active');
+    if (id === 'studio') renderStudio();
+    if (id === 'calculator') calculate();
+    if (id === 'catalog') renderCatalog();
+    if (id === 'qr') renderQR();
+    if (id === 'schedule') renderSchedule();
+  }
+
+  /* ====== الاستوديو والمحاكي المكاني ====== */
+  function setCanvasTool(tool) {
+    state.studio.tool = tool;
+    ['toolSelectMode', 'toolPolyMode', 'toolPropMode', 'toolPanMode'].forEach(id => {
+      document.getElementById(id).classList.remove('active');
+    });
+    const map = { split: 'toolSelectMode', poly: 'toolPolyMode', prop: 'toolPropMode', pan: 'toolPanMode' };
+    document.getElementById(map[tool]).classList.add('active');
+  }
+
+  function toggleStudioPanel() {
+    const layout = document.getElementById('studioLayout');
+    layout.classList.toggle('panel-hidden');
+    document.getElementById('togglePanelBtn').textContent = layout.classList.contains('panel-hidden') ? 'إظهار اللوحة' : 'إخفاء اللوحة';
+  }
+
+  function toggleFullscreenStage() {
+    document.getElementById('vizStage').classList.toggle('fullscreen');
+  }
+
+  function setStageZoom(val) {
+    state.studio.zoom = Number(val) / 100;
+    document.getElementById('zoomReadout').textContent = val + '%';
+    renderStudio();
+  }
+
+  function setCompareMode(mode) {
+    state.studio.compareMode = mode;
+    const splitLine = document.getElementById('splitLine');
+    const lblL = document.getElementById('splitLabelLeft');
+    const lblR = document.getElementById('splitLabelRight');
+    const sw = document.getElementById('switchTargetBtn');
+    if (mode === 'single') {
+      splitLine.style.display = 'none';
+      lblL.style.display = 'none';
+      lblR.textContent = 'معاينة منفردة (A)';
+      sw.style.display = 'none';
+    } else if (mode === 'two_models') {
+      splitLine.style.display = 'block';
+      lblL.style.display = 'block';
+      lblL.textContent = 'الموديل (B)';
+      lblR.textContent = 'الموديل (A)';
+      sw.style.display = 'inline-flex';
+    } else {
+      splitLine.style.display = 'block';
+      lblL.style.display = 'block';
+      lblL.textContent = 'قبل التركيب';
+      lblR.textContent = 'بعد التركيب (A)';
+      sw.style.display = 'none';
+    }
+    renderStudio();
+  }
+
+  function toggleTargetSide() {
+    state.studio.targetSide = state.studio.targetSide === 'A' ? 'B' : 'A';
+    document.getElementById('switchTargetBtn').textContent = `التطبيق على: الجانب ${state.studio.targetSide}`;
+  }
+
+  function setVizParam(key, val) {
+    if (key === 'opacity') { state.studio.opacity = Number(val) / 100; document.getElementById('opVal').textContent = val + '%'; }
+    if (key === 'size') { state.studio.patSize = Number(val); document.getElementById('sizeVal').textContent = val; }
+    if (key === 'rotate') { state.studio.rotate = Number(val); document.getElementById('rotVal').textContent = val + '°'; }
+    renderStudio();
+  }
+
+  function nudgeCarpet(dx, dy, reset = false) {
+    if (reset) { state.studio.offsetX = 0; state.studio.offsetY = 0; }
+    else { state.studio.offsetX += dx; state.studio.offsetY += dy; }
+    document.getElementById('offVal').textContent = `${state.studio.offsetX}, ${state.studio.offsetY}`;
+    pushHistory();
+    renderStudio();
+  }
+
+  function toggleMultiply() {
+    state.studio.multiply = !state.studio.multiply;
+    document.getElementById('multiplyBtn').classList.toggle('active', state.studio.multiply);
+    renderStudio();
+  }
+
+  function resetFloorPolygon() {
+    state.studio.floorPoly = [
+      { x: 180, y: 260 }, { x: 1020, y: 260 }, { x: 1140, y: 640 }, { x: 60, y: 640 }
+    ];
+    pushHistory();
+    renderStudio();
+  }
+
+  function uploadRoomImage(e) {
+    const file = e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      const img = new Image();
+      img.onload = () => { bgImageObj = img; renderStudio(); };
+      img.src = ev.target.result;
+    };
+    reader.readAsDataURL(file);
+  }
+
+  function uploadPngMask(e) {
+    const file = e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      const img = new Image();
+      img.onload = () => { maskImageObj = img; renderStudio(); };
+      img.src = ev.target.result;
+    };
+    reader.readAsDataURL(file);
+  }
+
+  function uploadFurniturePng(e) {
+    const file = e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      const img = new Image();
+      img.onload = () => {
+        const id = uid('prop');
+        state.studio.props.push({
+          id, img, src: ev.target.result, x: 520, y: 360, w: 220, h: (img.height / img.width) * 220,
+          scale: 1, flipX: false, z: state.studio.props.length + 1
+        });
+        state.studio.selectedPropId = id;
+        setCanvasTool('prop');
+        pushHistory();
+        renderStudio();
+      };
+      img.src = ev.target.result;
+    };
+    reader.readAsDataURL(file);
+  }
+
+  function transformSelectedProp(action) {
+    const idx = state.studio.props.findIndex(p => p.id === state.studio.selectedPropId);
+    if (idx === -1) return;
+    const p = state.studio.props[idx];
+    if (action === 'flip') p.flipX = !p.flipX;
+    if (action === 'front') p.z = Math.max(...state.studio.props.map(x => x.z), 0) + 1;
+    if (action === 'scaleUp') p.scale = Math.min(3, p.scale + 0.15);
+    if (action === 'scaleDown') p.scale = Math.max(0.3, p.scale - 0.15);
+    if (action === 'delete') state.studio.props.splice(idx, 1);
+    pushHistory();
+    renderStudio();
+  }
+
+  function createFallbackPattern(ctx, c1, c2) {
+    const tile = document.createElement('canvas');
+    tile.width = state.studio.patSize;
+    tile.height = state.studio.patSize;
+    const g = tile.getContext('2d');
+    g.fillStyle = c1; g.fillRect(0, 0, tile.width, tile.height);
+    g.strokeStyle = c2; g.lineWidth = 2; g.strokeRect(4, 4, tile.width - 8, tile.height - 8);
+    return ctx.createPattern(tile, 'repeat');
+  }
+
+  function buildPattern(ctx, img, c1, c2) {
+    if (!img) return createFallbackPattern(ctx, c1, c2);
+    const tile = document.createElement('canvas');
+    tile.width = state.studio.patSize;
+    tile.height = state.studio.patSize;
+    tile.getContext('2d').drawImage(img, 0, 0, tile.width, tile.height);
+    return ctx.createPattern(tile, 'repeat');
+  }
+
+  function drawCarpetInPolygon(ctx, pat, w, h) {
+    ctx.save();
+    ctx.beginPath();
+    state.studio.floorPoly.forEach((pt, i) => i === 0 ? ctx.moveTo(pt.x, pt.y) : ctx.lineTo(pt.x, pt.y));
+    ctx.closePath();
+    ctx.clip();
+
+    ctx.globalAlpha = state.studio.opacity;
+    ctx.globalCompositeOperation = state.studio.multiply ? 'multiply' : 'source-over';
+    ctx.translate(w / 2 + state.studio.offsetX, h / 2 + state.studio.offsetY);
+    ctx.rotate((state.studio.rotate * Math.PI) / 180);
+    ctx.translate(-w / 2, -h / 2);
+    ctx.fillStyle = pat;
+    ctx.fillRect(-w, -h, w * 3, h * 3);
+    ctx.restore();
+  }
+
+  function renderStudio() {
+    const canvas = document.getElementById('virtualRoomCanvas');
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    const w = canvas.width, h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+
+    const len = parseFloat(document.getElementById('vRoomLen').value) || 6;
+    const wid = parseFloat(document.getElementById('vRoomWid').value) || 4;
+    document.getElementById('virtualAreaPill').textContent = `${(len * wid).toFixed(2)} m²`;
+
+    ctx.save();
+    ctx.translate(w / 2 + state.studio.panX, h / 2 + state.studio.panY);
+    ctx.scale(state.studio.zoom, state.studio.zoom);
+    ctx.translate(-w / 2, -h / 2);
+
+    if (bgImageObj) {
+      const s = Math.max(w / bgImageObj.width, h / bgImageObj.height);
+      ctx.drawImage(bgImageObj, (w - bgImageObj.width * s) / 2, (h - bgImageObj.height * s) / 2, bgImageObj.width * s, bgImageObj.height * s);
+    } else {
+      const grad = ctx.createLinearGradient(0, 0, 0, h);
+      grad.addColorStop(0, '#0F172A'); grad.addColorStop(1, '#1E293B');
+      ctx.fillStyle = grad; ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = '#334155';
+      ctx.beginPath();
+      state.studio.floorPoly.forEach((pt, i) => i === 0 ? ctx.moveTo(pt.x, pt.y) : ctx.lineTo(pt.x, pt.y));
+      ctx.closePath(); ctx.fill();
+    }
+
+    const splitX = w * state.studio.splitRatio;
+    document.getElementById('splitLine').style.left = `${state.studio.splitRatio * 100}%`;
+
+    if (state.studio.compareMode === 'single') {
+      drawCarpetInPolygon(ctx, buildPattern(ctx, patternImgA, '#064E3B', '#F5C451'), w, h);
+    } else {
+      if (state.studio.compareMode === 'two_models') {
+        ctx.save(); ctx.beginPath(); ctx.rect(0, 0, splitX, h); ctx.clip();
+        drawCarpetInPolygon(ctx, buildPattern(ctx, patternImgB, '#1E3A8A', '#38BDF8'), w, h);
+        ctx.restore();
+      }
+      ctx.save(); ctx.beginPath(); ctx.rect(splitX, 0, w - splitX, h); ctx.clip();
+      drawCarpetInPolygon(ctx, buildPattern(ctx, patternImgA, '#064E3B', '#F5C451'), w, h);
+      ctx.restore();
+    }
+
+    // الأثاث المفرغ (PNG/WebP)
+    [...state.studio.props].sort((a, b) => a.z - b.z).forEach(p => {
+      if (!p.img) return;
+      ctx.save();
+      const dw = p.w * p.scale, dh = p.h * p.scale;
+      ctx.translate(p.x + dw / 2, p.y + dh / 2);
+      if (p.flipX) ctx.scale(-1, 1);
+      ctx.drawImage(p.img, -dw / 2, -dh / 2, dw, dh);
+      if (p.id === state.studio.selectedPropId && state.studio.tool === 'prop') {
+        ctx.strokeStyle = '#F5C451'; ctx.lineWidth = 3;
+        ctx.strokeRect(-dw / 2, -dh / 2, dw, dh);
+      }
+      ctx.restore();
+    });
+
+    if (maskImageObj) {
+      const s = Math.max(w / maskImageObj.width, h / maskImageObj.height);
+      ctx.drawImage(maskImageObj, (w - maskImageObj.width * s) / 2, (h - maskImageObj.height * s) / 2, maskImageObj.width * s, maskImageObj.height * s);
+    }
+
+    if (state.studio.tool === 'poly') {
+      ctx.strokeStyle = '#38BDF8'; ctx.lineWidth = 3;
+      ctx.beginPath();
+      state.studio.floorPoly.forEach((pt, i) => i === 0 ? ctx.moveTo(pt.x, pt.y) : ctx.lineTo(pt.x, pt.y));
+      ctx.closePath(); ctx.stroke();
+      state.studio.floorPoly.forEach(pt => {
+        ctx.fillStyle = '#F5C451';
+        ctx.beginPath(); ctx.arc(pt.x, pt.y, 11, 0, Math.PI * 2); ctx.fill();
+      });
+    }
+
+    ctx.restore();
+  }
+
+  /* تفاعل الماوس واللمس على Canvas (مصلّح للاتجاه الفعلي مع RTL) */
+  (function initCanvasPointer() {
+    const canvas = document.getElementById('virtualRoomCanvas');
+    if (!canvas) return;
+    function getPt(e) {
+      const r = canvas.getBoundingClientRect();
+      const cx = e.touches ? e.touches[0].clientX : e.clientX;
+      const cy = e.touches ? e.touches[0].clientY : e.clientY;
+      return {
+        normX: (cx - r.left) / r.width,
+        x: ((cx - r.left) / r.width) * canvas.width,
+        y: ((cy - r.top) / r.height) * canvas.height
+      };
+    }
+    function down(e) {
+      const pt = getPt(e);
+      if (state.studio.tool === 'split') {
+        state.studio.splitRatio = Math.max(0, Math.min(1, pt.normX));
+        draggingNode = { type: 'split' };
+        renderStudio();
+      } else if (state.studio.tool === 'poly') {
+        const hit = state.studio.floorPoly.findIndex(p => Math.hypot(p.x - pt.x, p.y - pt.y) < 28);
+        if (hit !== -1) draggingNode = { type: 'poly', idx: hit };
+      } else if (state.studio.tool === 'prop') {
+        const sorted = [...state.studio.props].sort((a, b) => b.z - a.z);
+        const found = sorted.find(p => pt.x >= p.x && pt.x <= p.x + p.w * p.scale && pt.y >= p.y && pt.y <= p.y + p.h * p.scale);
+        if (found) {
+          state.studio.selectedPropId = found.id;
+          draggingNode = { type: 'prop', prop: found, dx: pt.x - found.x, dy: pt.y - found.y };
+          renderStudio();
+        }
+      } else if (state.studio.tool === 'pan') {
+        draggingNode = { type: 'pan' };
+        dragStart = { x: pt.x - state.studio.panX, y: pt.y - state.studio.panY };
+      }
+    }
+    function move(e) {
+      if (!draggingNode) return;
+      const pt = getPt(e);
+      if (draggingNode.type === 'split') {
+        state.studio.splitRatio = Math.max(0, Math.min(1, pt.normX));
+      } else if (draggingNode.type === 'poly') {
+        state.studio.floorPoly[draggingNode.idx] = { x: pt.x, y: pt.y };
+      } else if (draggingNode.type === 'prop') {
+        draggingNode.prop.x = pt.x - draggingNode.dx;
+        draggingNode.prop.y = pt.y - draggingNode.dy;
+      } else if (draggingNode.type === 'pan') {
+        state.studio.panX = pt.x - dragStart.x;
+        state.studio.panY = pt.y - dragStart.y;
+      }
+      renderStudio();
+    }
+    function up() {
+      if (draggingNode && (draggingNode.type === 'poly' || draggingNode.type === 'prop')) pushHistory();
+      draggingNode = null;
+    }
+    canvas.addEventListener('mousedown', down);
+    window.addEventListener('mousemove', move);
+    window.addEventListener('mouseup', up);
+    canvas.addEventListener('touchstart', down, { passive: true });
+    window.addEventListener('touchmove', move, { passive: true });
+    window.addEventListener('touchend', up);
+  })();
+
+  function sendStudioToCalculator() {
+    const len = parseFloat(document.getElementById('vRoomLen').value);
+    const wid = parseFloat(document.getElementById('vRoomWid').value);
+    if (!len || !wid || len <= 0 || wid <= 0) return alert('مقاس غير صالح');
+    state.rooms.push({ id: uid('r'), name: 'غرفة من الاستوديو', len, wid, shape: 'rect', cutLen: 0, cutWid: 0, status: 'قيد الانتظار' });
+    dbSet('rooms', state.rooms);
+    switchTab('calculator', document.querySelectorAll('.tab-btn')[1]);
+  }
+
+  function exportPreviewImage() {
+    const a = document.createElement('a');
+    a.download = `FloorPulse-V2-${Date.now()}.png`;
+    a.href = document.getElementById('virtualRoomCanvas').toDataURL('image/png');
+    a.click();
+  }
+
+  /* ====== حاسبة القص الهندسية والاختبارات الـ 5 ====== */
+  function toggleCutoutFields(shape) {
+    const show = shape === 'lshape';
+    document.getElementById('cutoutLenWrap').style.display = show ? 'block' : 'none';
+    document.getElementById('cutoutWidWrap').style.display = show ? 'block' : 'none';
+  }
+
+  function addRoom() {
+    const name = document.getElementById('roomName').value.trim() || `Room ${state.rooms.length + 1}`;
+    const len = parseFloat(document.getElementById('roomLen').value);
+    const wid = parseFloat(document.getElementById('roomWid').value);
+    const shape = document.getElementById('roomShapeInput').value;
+    const cutLen = shape === 'lshape' ? (parseFloat(document.getElementById('cutLen').value) || 0) : 0;
+    const cutWid = shape === 'lshape' ? (parseFloat(document.getElementById('cutWid').value) || 0) : 0;
+
+    if (!len || !wid || len <= 0 || wid <= 0) return alert('رفض الإدخال: يجب أن تكون الأبعاد أكبر من الصفر.');
+    if (shape === 'lshape' && (cutLen < 0 || cutWid < 0 || cutLen >= len || cutWid >= wid)) {
+      return alert('رفض الإدخال: أبعاد الجزء المقتطع غير منطقية.');
+    }
+    state.rooms.push({ id: uid('r'), name, len, wid, shape, cutLen, cutWid, status: 'قيد الانتظار' });
+    dbSet('rooms', state.rooms);
+    document.getElementById('roomName').value = '';
+    calculate();
+  }
+
+  function roomNetArea(r) {
+    if (r.shape === 'lshape') return Math.max(0, (r.len * r.wid) - (r.cutLen * r.cutWid));
+    return r.len * r.wid;
+  }
+
+  function calcRoomRollArea(r, rollW, mode) {
+    const fixed = Math.ceil(r.wid / rollW) * r.len * rollW;
+    if (mode !== 'auto') return { area: fixed, strips: Math.ceil(r.wid / rollW), stripLen: r.len };
+    const rotated = Math.ceil(r.len / rollW) * r.wid * rollW;
+    if (rotated < fixed) return { area: rotated, strips: Math.ceil(r.len / rollW), stripLen: r.wid };
+    return { area: fixed, strips: Math.ceil(r.wid / rollW), stripLen: r.len };
+  }
+
+  function calculate() {
+    const rollW = Math.max(0.5, parseFloat(document.getElementById('rollWidth').value) || 4);
+    const mode = document.getElementById('cutDirection').value;
+    const price = Math.max(0, parseFloat(document.getElementById('pricePerMeter').value) || 0);
+    const underlay = Math.max(0, parseFloat(document.getElementById('underlayPrice').value) || 0);
+    const install = Math.max(0, parseFloat(document.getElementById('installPrice').value) || 0);
+    const transport = Math.max(0, parseFloat(document.getElementById('transportCost').value) || 0);
+    const discount = Math.max(0, parseFloat(document.getElementById('discountVal').value) || 0);
+    const vatRate = Math.max(0, parseFloat(document.getElementById('vatRate').value) || 0);
+
+    const listEl = document.getElementById('roomsList');
+    listEl.textContent = '';
+    let netArea = 0, orderedArea = 0;
+
+    state.rooms.forEach(r => {
+      const a = roomNetArea(r);
+      const roll = calcRoomRollArea(r, rollW, mode);
+      netArea += a;
+      orderedArea += roll.area;
+
+      const row = el('div', { class: 'list-row' });
+      row.appendChild(el('span', {}, `${r.name} — ${r.len}×${r.wid}m ${r.shape === 'lshape' ? `(L cut ${r.cutLen}×${r.cutWid}m)` : ''} | Net: ${a.toFixed(2)} m² | Roll: ${roll.area.toFixed(2)} m²`));
+      const del = el('button', { type: 'button', class: 'btn btn-danger no-print' }, 'حذف');
+      del.onclick = () => { state.rooms = state.rooms.filter(x => x.id !== r.id); dbSet('rooms', state.rooms); calculate(); };
+      row.appendChild(del);
+      listEl.appendChild(row);
+    });
+
+    const wasteM2 = Math.max(0, orderedArea - netArea);
+    const wastePct = orderedArea > 0 ? (wasteM2 / orderedArea) * 100 : 0;
+    const carpetCost = +(orderedArea * price).toFixed(2);
+    const extraCost = +(netArea * (underlay + install)).toFixed(2);
+    const subtotal = Math.max(0, +(carpetCost + extraCost + transport - discount).toFixed(2));
+    const vat = +(subtotal * (vatRate / 100)).toFixed(2);
+    const grand = +(subtotal + vat).toFixed(2);
+
+    state.lastSummary = { netArea, orderedArea, wasteM2, wastePct, carpetCost, extraCost, transport, discount, vat, grand, rollW };
+
+    const grid = document.getElementById('summaryGrid');
+    grid.textContent = '';
+    [
+      ['المساحة الصافية', `${netArea.toFixed(2)} m²`, ''],
+      ['الكمية المطلوبة (رول)', `${orderedArea.toFixed(2)} m²`, ''],
+      ['الهدر', `${wasteM2.toFixed(2)} m² (${wastePct.toFixed(1)}%)`, ''],
+      ['السجاد', `${carpetCost.toFixed(2)} SAR`, ''],
+      ['اللباد + التركيب', `${extraCost.toFixed(2)} SAR`, ''],
+      ['النقل والتوصيل', `${transport.toFixed(2)} SAR`, ''],
+      [`الضريبة (${vatRate}%)`, `${vat.toFixed(2)} SAR`, ''],
+      ['الإجمالي النهائي', `${grand.toFixed(2)} SAR`, 'total']
+    ].forEach(([lbl, val, cls]) => {
+      const box = el('div', { class: `stat-box ${cls}` });
+      box.appendChild(el('div', { class: 'lbl' }, lbl));
+      box.appendChild(el('div', { class: 'val' }, val));
+      grid.appendChild(box);
+    });
+
+    drawCutDiagram(rollW, mode);
+  }
+
+  function drawCutDiagram(rollW, mode) {
+    const canvas = document.getElementById('cutCanvas');
+    const ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = '#050A14'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    let y = 20;
+    const scale = 32;
+    const colors = ['#0E7490', '#1D4ED8', '#059669', '#D97706'];
+    ctx.font = 'bold 12px Cairo, sans-serif';
+    state.rooms.forEach((r, i) => {
+      const roll = calcRoomRollArea(r, rollW, mode);
+      for (let s = 0; s < roll.strips; s++) {
+        const w = Math.min(canvas.width - 40, roll.stripLen * scale);
+        const h = Math.max(28, Math.min(48, rollW * 10));
+        if (y + h > canvas.height - 10) return;
+        ctx.fillStyle = colors[i % colors.length];
+        ctx.fillRect(20, y, w, h);
+        ctx.strokeStyle = '#F8FAFC'; ctx.strokeRect(20, y, w, h);
+        ctx.fillStyle = '#fff';
+        ctx.fillText(`${r.name} #${s + 1} — ${roll.stripLen}m × ${rollW}m`, 30, y + 20);
+        y += h + 8;
+      }
+    });
+  }
+
+  function runMandatoryMathTests() {
+    const t1 = roomNetArea({ shape: 'rect', len: 6, wid: 4 }) === 24;
+    const t2 = calcRoomRollArea({ len: 4, wid: 6 }, 4, 'fixed').area === 32;
+    const t3 = calcRoomRollArea({ len: 4, wid: 6 }, 4, 'auto').area === 24;
+    const t4 = Math.abs(roomNetArea({ shape: 'lshape', len: 7, wid: 5, cutLen: 3.5, cutWid: 2.2 }) - 27.3) < 0.001;
+    alert(`نتائج الاختبارات الحسابية:\n1) 6×4 = 24 m²: ${t1 ? 'PASS' : 'FAIL'}\n2) 4×6 مقيد = 32 m²: ${t2 ? 'PASS' : 'FAIL'}\n3) 4×6 تدوير تلقائي = 24 m²: ${t3 ? 'PASS' : 'FAIL'}\n4) حرف L (7×5 - 3.5×2.2) = 27.3 m²: ${t4 ? 'PASS' : 'FAIL'}`);
+  }
+
+  function sendQuoteWhatsApp() {
+    const s = state.lastSummary;
+    const msg = `عرض سعر FloorPulse AI V2\nالمشروع: ${document.getElementById('projectName').value}\nالمساحة الصافية: ${s.netArea.toFixed(2)} m²\nكمية الرول: ${s.orderedArea.toFixed(2)} m²\nالهدر: ${s.wastePct.toFixed(1)}%\nالإجمالي النهائي (شامل الضريبة): ${s.grand.toFixed(2)} SAR`;
+    window.open('https://wa.me/?text=' + encodeURIComponent(msg), '_blank');
+  }
+
+  /* ====== مكتبة الخامات ====== */
+  function addCatalogItem(e) {
+    e.preventDefault();
+    const name = document.getElementById('catName').value.trim();
+    const sku = document.getElementById('catSku').value.trim();
+    const category = document.getElementById('catCategory').value;
+    const price = parseFloat(document.getElementById('catPrice').value);
+    const rollWidth = parseFloat(document.getElementById('catRollWidth').value);
+    const file = document.getElementById('catImage').files[0];
+
+    const saveItem = (image) => {
+      state.catalog.unshift({ id: uid('mat'), name, sku, category, price, rollWidth, image });
+      dbSet('catalog', state.catalog);
+      e.target.reset();
+      renderCatalog();
+      syncStudioPatterns();
+    };
+    if (!file) return saveItem('');
+    const reader = new FileReader();
+    reader.onload = (ev) => saveItem(ev.target.result);
+    reader.readAsDataURL(file);
+  }
+
+  function renderCatalog() {
+    const q = (document.getElementById('catalogSearch')?.value || '').toLowerCase();
+    const list = state.catalog.filter(i => i.name.toLowerCase().includes(q) || (i.sku || '').toLowerCase().includes(q));
+    document.getElementById('catalogCount').textContent = state.catalog.length;
+    const grid = document.getElementById('catalogGrid');
+    grid.textContent = '';
+    list.forEach(item => {
+      const card = el('div', { class: 'cat-card' });
+      if (item.image) card.appendChild(el('img', { src: item.image, alt: item.name }));
+      else card.appendChild(el('div', { class: 'cat-placeholder' }, 'بدون صورة'));
+      const body = el('div', { style: 'padding:10px; font-size:12px;' });
+      body.appendChild(el('div', { style: 'font-weight:800; color:var(--gold);' }, item.name));
+      body.appendChild(el('div', { style: 'color:var(--muted);' }, `${item.category} • ${item.rollWidth}m`));
+      body.appendChild(el('div', { style: 'color:var(--cyan); font-weight:700; margin:4px 0;' }, `${item.price} SAR / m²`));
+      const btns = el('div', { style: 'display:flex; gap:4px;' });
+      const b1 = el('button', { type: 'button', class: 'btn btn-emerald', style: 'flex:1; padding:4px;' }, 'حاسبة');
+      b1.onclick = () => {
+        document.getElementById('pricePerMeter').value = item.price;
+        document.getElementById('rollWidth').value = item.rollWidth;
+        switchTab('calculator', document.querySelectorAll('.tab-btn')[1]);
+      };
+      const b2 = el('button', { type: 'button', class: 'btn btn-danger', style: 'padding:4px 8px;' }, 'حذف');
+      b2.onclick = () => { state.catalog = state.catalog.filter(x => x.id !== item.id); dbSet('catalog', state.catalog); renderCatalog(); syncStudioPatterns(); };
+      btns.appendChild(b1); btns.appendChild(b2);
+      body.appendChild(btns);
+      card.appendChild(body);
+      grid.appendChild(card);
+    });
+  }
+
+  function syncStudioPatterns() {
+    const strip = document.getElementById('studioCatalogPatterns');
+    strip.textContent = '';
+    state.catalog.filter(i => i.image).forEach(item => {
+      const btn = el('button', { type: 'button', class: 'pat-chip' });
+      btn.appendChild(el('img', { src: item.image, alt: item.name }));
+      btn.appendChild(el('span', {}, item.name));
+      btn.onclick = () => {
+        const img = new Image();
+        img.onload = () => {
+          if (state.studio.compareMode === 'two_models' && state.studio.targetSide === 'B') patternImgB = img;
+          else patternImgA = img;
+          renderStudio();
+        };
+        img.src = item.image;
+      };
+      strip.appendChild(btn);
+    });
+  }
+
+  /* ====== تتبع القص (QR) ====== */
+  function renderQR() {
+    const statuses = ['قيد الانتظار', 'تم القص', 'جاهز للتحميل', 'تم التحميل', 'وصل إلى الموقع', 'تم التركيب', 'تم التسليم'];
+    const grid = document.getElementById('qrGrid');
+    grid.textContent = '';
+    state.rooms.forEach(r => {
+      const card = el('div', { class: 'qr-card' });
+      card.appendChild(el('div', { style: 'font-weight:800; color:var(--gold);' }, r.name));
+      card.appendChild(el('div', { style: 'font-size:12px; color:var(--muted); margin-bottom:8px;' }, `${r.len}×${r.wid}m | ID: ${r.id.slice(-6)}`));
+      const sel = el('select', { class: 'fp-input' });
+      statuses.forEach(s => {
+        const o = el('option', { value: s }, s);
+        if (r.status === s) o.selected = true;
+        sel.appendChild(o);
+      });
+      sel.onchange = () => { r.status = sel.value; dbSet('rooms', state.rooms); };
+      card.appendChild(sel);
+      grid.appendChild(card);
+    });
+  }
+
+  /* ====== التركيب والضمان ====== */
+  function addSchedule(e) {
+    e.preventDefault();
+    state.schedules.unshift({
+      id: uid('sch'),
+      client: document.getElementById('schClient').value.trim(),
+      phone: document.getElementById('schPhone').value.trim(),
+      date: document.getElementById('schDate').value,
+      team: document.getElementById('schTeam').value.trim(),
+      warranty: document.getElementById('schWarranty').value
+    });
+    dbSet('schedules', state.schedules);
+    e.target.reset();
+    renderSchedule();
+  }
+
+  function renderSchedule() {
+    const list = document.getElementById('scheduleList');
+    list.textContent = '';
+    state.schedules.forEach(s => {
+      const row = el('div', { class: 'list-row' });
+      row.appendChild(el('span', {}, `${s.client} — ${s.date} (${s.team}) | ضمان ${s.warranty} سنوات`));
+      const del = el('button', { type: 'button', class: 'btn btn-danger no-print' }, 'حذف');
+      del.onclick = () => { state.schedules = state.schedules.filter(x => x.id !== s.id); dbSet('schedules', state.schedules); renderSchedule(); };
+      row.appendChild(del);
+      list.appendChild(row);
+    });
+  }
+
+  /* ====== النسخ الاحتياطي والاستعادة ====== */
+  function exportFullBackup() {
+    const blob = new Blob([JSON.stringify({ rooms: state.rooms, catalog: state.catalog, schedules: state.schedules }, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `FloorPulse-V2-Backup-${Date.now()}.json`;
+    a.click();
+  }
+
+  function importFullBackup(e) {
+    const file = e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = async (ev) => {
+      try {
+        const data = JSON.parse(ev.target.result);
+        if (Array.isArray(data.rooms)) state.rooms = data.rooms;
+        if (Array.isArray(data.catalog)) state.catalog = data.catalog;
+        if (Array.isArray(data.schedules)) state.schedules = data.schedules;
+        await dbSet('rooms', state.rooms);
+        await dbSet('catalog', state.catalog);
+        await dbSet('schedules', state.schedules);
+        calculate(); renderCatalog(); syncStudioPatterns(); renderSchedule();
+        alert('تمت استعادة النسخة الاحتياطية بنجاح.');
+      } catch {
+        alert('فشل قراءة ملف النسخة الاحتياطية.');
+      }
+    };
+    reader.readAsText(file);
+  }
+
+  (async function boot() {
+    state.rooms = await dbGet('rooms', state.rooms);
+    state.catalog = await dbGet('catalog', []);
+    state.schedules = await dbGet('schedules', []);
+    pushHistory();
+    calculate();
+    renderCatalog();
+    syncStudioPatterns();
+    renderStudio();
+    renderSchedule();
+  })();
+</script>
+</body>
+</html>

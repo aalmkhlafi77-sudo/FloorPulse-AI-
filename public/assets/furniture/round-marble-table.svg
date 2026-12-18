@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 220">
+  <defs>
+    <linearGradient id="mtop" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#FAF9F5"/><stop offset="50%" stop-color="#E6E1D6"/><stop offset="100%" stop-color="#D4CEC2"/></linearGradient>
+    <linearGradient id="brass" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#9A7220"/><stop offset="45%" stop-color="#F1CF6D"/><stop offset="100%" stop-color="#8A641A"/></linearGradient>
+  </defs>
+  <ellipse cx="160" cy="186" rx="105" ry="18" fill="rgba(0,0,0,0.22)"/>
+  <ellipse cx="160" cy="180" rx="68" ry="14" fill="url(#brass)"/>
+  <rect x="116" y="88" width="88" height="92" rx="12" fill="url(#brass)" stroke="#7B5816" stroke-width="1.5"/>
+  <line x1="138" y1="88" x2="138" y2="180" stroke="rgba(90,60,10,0.35)" stroke-width="2"/>
+  <line x1="160" y1="88" x2="160" y2="180" stroke="rgba(255,245,200,0.45)" stroke-width="2"/>
+  <line x1="182" y1="88" x2="182" y2="180" stroke="rgba(90,60,10,0.35)" stroke-width="2"/>
+  <ellipse cx="160" cy="88" rx="134" ry="38" fill="#C9C1B3"/>
+  <ellipse cx="160" cy="78" rx="134" ry="36" fill="url(#mtop)" stroke="#C6BEB0" stroke-width="2"/>
+  <path d="M68 78 Q128 58 178 72 T262 76" fill="none" stroke="rgba(130,124,114,0.38)" stroke-width="2"/>
+  <path d="M96 92 Q156 80 218 96" fill="none" stroke="rgba(130,124,114,0.25)" stroke-width="1.5"/>
+</svg>

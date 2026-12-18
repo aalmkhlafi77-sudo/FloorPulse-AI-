@@ -1,0 +1,112 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --fp-bg: #F4F6FA;
+  --fp-surface: #FFFFFF;
+  --fp-surface-alt: #EDF1F7;
+  --fp-panel: #FFFFFF;
+  --fp-border: rgba(15, 23, 42, 0.11);
+  --fp-text: #0F172A;
+  --fp-muted: #52627A;
+  --fp-gold: #B8860B;
+  --fp-gold-fill: #F5C451;
+  --fp-gold-ink: #080F1D;
+  --fp-cyan: #0284C7;
+  --fp-emerald: #059669;
+  --fp-danger: #DC2626;
+  --fp-stage: #E6EBF2;
+  color-scheme: light;
+}
+
+html.dark {
+  --fp-bg: #080F1D;
+  --fp-surface: rgba(15, 25, 45, 0.88);
+  --fp-surface-alt: rgba(12, 20, 38, 0.94);
+  --fp-panel: #0B1426;
+  --fp-border: rgba(248, 250, 252, 0.11);
+  --fp-text: #F8FAFC;
+  --fp-muted: #94A3B8;
+  --fp-gold: #F5C451;
+  --fp-gold-fill: #F5C451;
+  --fp-gold-ink: #080F1D;
+  --fp-cyan: #38BDF8;
+  --fp-emerald: #10B981;
+  --fp-danger: #EF4444;
+  --fp-stage: #050B16;
+  color-scheme: dark;
+}
+
+@layer base {
+  html, body {
+    font-family: 'Cairo', system-ui, -apple-system, sans-serif;
+    background-color: var(--fp-bg);
+    color: var(--fp-text);
+    overflow-x: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  button, a, input, select, textarea {
+    font-family: inherit;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--fp-cyan);
+    outline-offset: 2px;
+  }
+}
+
+.font-num {
+  font-family: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+/* Custom subtle scrollbars for independent sidebar scroll */
+.fp-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.35) transparent;
+}
+.fp-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.fp-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.fp-scroll::-webkit-scrollbar-thumb {
+  background-color: rgba(148, 163, 184, 0.35);
+  border-radius: 999px;
+}
+.fp-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(245, 196, 81, 0.55);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@media print {
+  body {
+    background: #FFFFFF !important;
+    color: #0F172A !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+  .print-only {
+    display: block !important;
+  }
+  .print-card {
+    background: #FFFFFF !important;
+    color: #0F172A !important;
+    border: 1px solid #CBD5E1 !important;
+    box-shadow: none !important;
+    break-inside: avoid;
+  }
+}
