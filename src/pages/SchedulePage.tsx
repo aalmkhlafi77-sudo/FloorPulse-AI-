@@ -1,8 +1,8 @@
-import { FormEvent, useState } from 'react';
-import { Plus, Trash2, Pencil, Printer, Share2, X, ShieldCheck } from 'lucide-react';
+import { FormEvent, useMemo, useState } from 'react';
+import { Plus, Trash2, Pencil, Printer, Share2, X, ShieldCheck, AlertTriangle } from 'lucide-react';
 import { FloorPulseStore } from '../hooks/useFloorPulseStore';
 import { ScheduleRecord, ScheduleStatus } from '../types';
-import { buildWhatsAppHref, uid } from '../utils/format';
+import { buildWhatsAppHref, toEnDigits, uid } from '../utils/format';
 
 interface SchedulePageProps {
   store: FloorPulseStore;
@@ -48,7 +48,7 @@ export function SchedulePage({ store }: SchedulePageProps) {
       setError('اسم العميل وتاريخ التركيب مطلوبان.');
       return;
     }
-    const years = Number(warrantyYears);
+    const years = Number(toEnDigits(warrantyYears));
     if (!Number.isFinite(years) || years < 0 || years > 50) {
       setError('مدة الضمان يجب أن تكون بين 0 و 50 سنة.');
       return;
@@ -106,6 +106,18 @@ export function SchedulePage({ store }: SchedulePageProps) {
       `الشروط: ${s.warrantyTerms}`,
     ].join('\n');
 
+  const scheduleConflict = useMemo(() => {
+    const cleanTeam = teamName.trim().toLowerCase();
+    if (!installDate || !cleanTeam) return null;
+    return schedules.find(
+      (s) =>
+        s.id !== editingId &&
+        s.installDate === installDate &&
+        s.teamName.trim().toLowerCase() === cleanTeam &&
+        s.status !== 'مؤجل',
+    ) ?? null;
+  }, [schedules, editingId, installDate, teamName]);
+
   return (
     <div className="mx-auto max-w-6xl space-y-5">
       <section className="rounded-2xl border border-[var(--fp-border)] bg-[var(--fp-surface)] p-4 space-y-3 no-print">
@@ -135,7 +147,7 @@ export function SchedulePage({ store }: SchedulePageProps) {
             </label>
             <label className="space-y-1">
               <span className="text-[11px] font-semibold text-[var(--fp-muted)]">رقم الجوال</span>
-              <input value={clientPhone} onChange={(e) => setClientPhone(e.target.value)} placeholder="9665XXXXXXXX" className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num" />
+              <input lang="en-US" dir="ltr" inputMode="tel" value={clientPhone} onChange={(e) => setClientPhone(e.target.value)} placeholder="9665XXXXXXXX" className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num" />
             </label>
             <label className="space-y-1">
               <span className="text-[11px] font-semibold text-[var(--fp-muted)]">الفريق الفني</span>
@@ -143,15 +155,17 @@ export function SchedulePage({ store }: SchedulePageProps) {
             </label>
             <label className="space-y-1">
               <span className="text-[11px] font-semibold text-[var(--fp-muted)]">تاريخ التركيب *</span>
-              <input type="date" value={installDate} onChange={(e) => setInstallDate(e.target.value)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num" />
+              <input type="date" lang="en-US" dir="ltr" value={installDate} onChange={(e) => setInstallDate(e.target.value)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num" />
+              <span className="block text-[10px] font-num text-[var(--fp-muted)]">{installDate || '-'}</span>
             </label>
             <label className="space-y-1">
               <span className="text-[11px] font-semibold text-[var(--fp-muted)]">الوقت</span>
-              <input type="time" value={installTime} onChange={(e) => setInstallTime(e.target.value)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num" />
+              <input type="time" lang="en-US" dir="ltr" value={installTime} onChange={(e) => setInstallTime(e.target.value)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num" />
+              <span className="block text-[10px] font-num text-[var(--fp-muted)]">{installTime || '-'}</span>
             </label>
             <label className="space-y-1">
               <span className="text-[11px] font-semibold text-[var(--fp-muted)]">الضمان (سنوات)</span>
-              <input type="number" min="0" max="50" value={warrantyYears} onChange={(e) => setWarrantyYears(e.target.value)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num" />
+              <input type="number" lang="en-US" dir="ltr" inputMode="numeric" min="0" max="50" value={warrantyYears} onChange={(e) => setWarrantyYears(e.target.value)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num" />
             </label>
             <label className="space-y-1">
               <span className="text-[11px] font-semibold text-[var(--fp-muted)]">حالة الموعد</span>
@@ -160,6 +174,19 @@ export function SchedulePage({ store }: SchedulePageProps) {
               </select>
             </label>
           </div>
+          {scheduleConflict && (
+            <div
+              role="status"
+              data-testid="schedule-conflict-warning"
+              className="flex items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-300"
+            >
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <span>
+                تنبيه تعارض: الفريق «{scheduleConflict.teamName}» محجوز في التاريخ{' '}
+                <span className="font-num">{scheduleConflict.installDate}</span> لمشروع «{scheduleConflict.projectName}» ({scheduleConflict.clientName}).
+              </span>
+            </div>
+          )}
           <input value={address} onChange={(e) => setAddress(e.target.value)} placeholder="عنوان الموقع..." className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-3 py-2 text-xs" />
           <textarea rows={2} value={warrantyTerms} onChange={(e) => setWarrantyTerms(e.target.value)} placeholder="شروط الضمان..." className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-3 py-2 text-xs" />
           {error && <p role="alert" className="text-xs font-semibold text-red-400">{error}</p>}

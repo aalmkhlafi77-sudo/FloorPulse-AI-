@@ -1,5 +1,28 @@
 import { PricingInput, PricingSummary } from '../../types';
-import { isFiniteNonNegative, round2, ValidationResult } from '../cutting/cuttingEngine';
+import { isFiniteNonNegative, ValidationResult } from '../cutting/cuttingEngine';
+
+/**
+ * Exact decimal Half-Up rounding to 2 decimal places (currency/SAR).
+ * Eliminates IEEE 754 binary noise such as `13.70 * 0.15 = 2.0549999999999997`
+ * so 15% VAT on 13.70 reliably yields `2.06` (grand total `15.76`).
+ */
+export function roundCurrency(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  const sign = value < 0 ? -1 : 1;
+  const abs = Math.abs(value);
+  if (abs === 0) return 0;
+  if (abs >= 1e14) {
+    return sign * (Math.round((abs + 1e-9) * 100) / 100);
+  }
+  const fixed = abs.toFixed(10);
+  const dot = fixed.indexOf('.');
+  const intPart = dot === -1 ? fixed : fixed.slice(0, dot);
+  const fracPart = dot === -1 ? '000' : fixed.slice(dot + 1);
+  const cents = BigInt(intPart) * 100n + BigInt(fracPart.slice(0, 2));
+  const thirdDigit = Number(fracPart[2] ?? '0');
+  const roundedCents = thirdDigit >= 5 ? cents + 1n : cents;
+  return sign * (Number(roundedCents) / 100);
+}
 
 export function validatePricingInput(values: {
   materialPricePerM2: number;
@@ -31,8 +54,8 @@ export function validatePricingInput(values: {
 }
 
 /**
- * Computes consistent 2-decimal rounded pricing separating purchased roll area
- * (material) from net installed floor area (underlay + installation).
+ * Computes consistent 2-decimal Half-Up rounded pricing separating purchased
+ * roll area (material) from net installed floor area (underlay + installation).
  */
 export function calculatePricing(input: PricingInput): PricingSummary {
   const warnings: string[] = [];
@@ -55,21 +78,22 @@ export function calculatePricing(input: PricingInput): PricingSummary {
     };
   }
 
-  const materialCost = round2(input.orderedAreaM2 * input.materialPricePerM2);
-  const underlayCost = round2(input.netAreaM2 * input.underlayPricePerM2);
-  const installCost = round2(input.netAreaM2 * input.installPricePerM2);
-  const extrasCost = round2(underlayCost + installCost);
-  const transportCost = round2(input.transportCost);
+  const materialCost = roundCurrency(input.orderedAreaM2 * input.materialPricePerM2);
+  const underlayCost = roundCurrency(input.netAreaM2 * input.underlayPricePerM2);
+  const installCost = roundCurrency(input.netAreaM2 * input.installPricePerM2);
+  const extraFixed = roundCurrency(Math.max(0, input.extraFixedCost ?? 0));
+  const extrasCost = roundCurrency(underlayCost + installCost + extraFixed);
+  const transportCost = roundCurrency(input.transportCost);
 
-  const rawBeforeDiscount = round2(materialCost + extrasCost + transportCost);
-  const appliedDiscount = round2(Math.min(rawBeforeDiscount, Math.max(0, input.discountAmount)));
+  const rawBeforeDiscount = roundCurrency(materialCost + extrasCost + transportCost);
+  const appliedDiscount = roundCurrency(Math.min(rawBeforeDiscount, Math.max(0, input.discountAmount)));
   if (input.discountAmount > rawBeforeDiscount) {
     warnings.push('تم تقييد الخصم ليطابق إجمالي العرض قبل الضريبة.');
   }
 
-  const subtotalBeforeTax = round2(Math.max(0, rawBeforeDiscount - appliedDiscount));
-  const vatAmount = round2(subtotalBeforeTax * (input.vatRatePct / 100));
-  const grandTotal = round2(subtotalBeforeTax + vatAmount);
+  const subtotalBeforeTax = roundCurrency(Math.max(0, rawBeforeDiscount - appliedDiscount));
+  const vatAmount = roundCurrency((subtotalBeforeTax * input.vatRatePct) / 100);
+  const grandTotal = roundCurrency(subtotalBeforeTax + vatAmount);
 
   return {
     materialCost,

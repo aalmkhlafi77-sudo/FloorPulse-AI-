@@ -14,7 +14,15 @@ export type PileDirection = 'directional' | 'bidirectional' | 'free';
 
 export type RoomShape = 'rect' | 'lshape';
 
-export type LayingMode = 'wall_to_wall' | 'center_rug' | 'mosque_rows' | 'blank';
+export type FlooringSystem = 'roll' | 'mosque' | 'tiles' | 'area_rug';
+
+export type TilePattern = 'monolithic' | 'quarter_turn' | 'ashlar' | 'brick' | 'herringbone';
+
+export type AreaRugShape = 'rect' | 'round' | 'oval';
+
+export type RugFinishingType = 'none' | 'overlock' | 'binding' | 'fringe';
+
+export type LayingMode = 'wall_to_wall' | 'center_rug' | 'mosque_rows' | 'tiles_grid' | 'blank';
 
 export type CompareMode = 'before_after' | 'two_models' | 'side_by_side' | 'single';
 
@@ -78,6 +86,8 @@ export interface StudioProp {
   height: number;
   scale: number;
   rotation: number;
+  /** Continuous horizontal facing / yaw tilt angle in degrees (-60 facing left .. +60 facing right). */
+  yawDeg?: number;
   flipX: boolean;
   zIndex: number;
   opacity: number;
@@ -100,6 +110,14 @@ export interface CatalogItem {
   specs: string;
   imageUrl: string;
   textureUrl: string;
+  flooringSystem?: FlooringSystem;
+  tileWidthCm?: number;
+  tileLengthCm?: number;
+  boxCoverageM2?: number;
+  piecesPerBox?: number;
+  defaultTilePattern?: TilePattern;
+  defaultRowWidthM?: number;
+  defaultFinishingRatePerM?: number;
   isSeed?: boolean;
   createdAt: string;
 }
@@ -109,6 +127,13 @@ export interface MaterialLayerConfig {
   textureUrl: string;
   name: string;
   tileSizeM: number;
+  tileWidthM?: number;
+  tilePattern?: TilePattern;
+  mosqueRowWidthM?: number;
+  qiblaAngleDeg?: number;
+  rugLengthM?: number;
+  rugWidthM?: number;
+  rugShape?: AreaRugShape;
   opacity: number;
   rotationDeg: number;
   offsetX: number;
@@ -163,6 +188,13 @@ export interface RoomInput {
   catalogItemId?: string | null;
   materialName?: string;
   layingMode?: LayingMode;
+  flooringSystem?: FlooringSystem;
+  tilePattern?: TilePattern;
+  rugShape?: AreaRugShape;
+  quantity?: number;
+  columnCount?: number;
+  columnAreaM2?: number;
+  mosqueRowWidthM?: number;
   pileDirectionOverride?: PileDirection;
   sourceSceneId?: string;
   status: PieceStatus;
@@ -204,6 +236,7 @@ export interface RoomCutPlan {
   rollsNeeded: number;
   strips: CutStripPiece[];
   warnings: string[];
+  isValid?: boolean;
 }
 
 export interface ProjectCuttingSummary {
@@ -215,6 +248,7 @@ export interface ProjectCuttingSummary {
   totalWastePct: number;
   totalRollsNeeded: number;
   warnings: string[];
+  isValid?: boolean;
 }
 
 export interface PricingInput {
@@ -227,6 +261,7 @@ export interface PricingInput {
   discountAmount: number;
   vatRatePct: number;
   hasRooms: boolean;
+  extraFixedCost?: number;
 }
 
 export interface PricingSummary {
@@ -246,6 +281,7 @@ export interface ProjectConfig {
   rollWidthM: number;
   rollLengthM: number;
   allowAutoRotate: boolean;
+  allowSeams?: boolean;
   patternRepeatM: number;
   cuttingAllowanceM: number;
   materialPricePerM2: number;
@@ -254,6 +290,21 @@ export interface ProjectConfig {
   transportCost: number;
   discountAmount: number;
   vatRatePct: number;
+  flooringSystem?: FlooringSystem;
+  tileWidthCm?: number;
+  tileLengthCm?: number;
+  boxCoverageM2?: number;
+  piecesPerBox?: number;
+  tilePattern?: TilePattern;
+  tileWasteOverridePct?: number;
+  mosqueRowWidthM?: number;
+  qiblaAngleDeg?: number;
+  rugFinishingType?: RugFinishingType;
+  rugFinishingRatePerM?: number;
+  skirtingLinearM?: number;
+  skirtingRatePerM?: number;
+  removalRatePerM2?: number;
+  adhesiveRatePerM2?: number;
 }
 
 export interface ProjectRecord {
@@ -263,6 +314,9 @@ export interface ProjectRecord {
   clientPhone: string;
   status: ProjectStatus;
   notes: string;
+  quoteNumber?: string;
+  validityDays?: number;
+  paymentTerms?: string;
   config: ProjectConfig;
   rooms: RoomInput[];
   pieceStatuses: Record<string, PieceStatus>;

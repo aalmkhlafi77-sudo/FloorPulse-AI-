@@ -6,19 +6,35 @@ import jsQR from 'jsqr';
 import {
   calcRoomCutPlan,
   calculateProjectCutting,
+  CUTTING_LIMITS,
   roomNetArea,
   validateRollConfig,
   validateRoomInput,
 } from '../src/engines/cutting/cuttingEngine';
-import { calculatePricing, validatePricingInput } from '../src/engines/pricing/pricingEngine';
+import { calculatePricing, roundCurrency, validatePricingInput } from '../src/engines/pricing/pricingEngine';
 import {
   applyHomography,
+  applyPerspectiveHandleDrag,
   computeHomography,
+  getPerspectiveHandles,
+  getPropHandlePositions,
+  hitTestPerspectiveHandle,
+  isPointInRotatedProp,
   isValidQuad,
+  normalizeAngleDeg,
+  PerspectiveQuad,
   sceneToScreen,
   screenToScene,
   ViewportTransform,
 } from '../src/engines/visualization/homography';
+import {
+  calculateAreaRugSystem,
+  calculateMosqueSystem,
+  calculateProjectExtras,
+  calculateTileSystem,
+} from '../src/engines/flooring/flooringSystemsEngine';
+import { parseStrictNumber } from '../src/engines/cutting/cuttingEngine';
+import { generateQuoteNumber, toEnDigits } from '../src/utils/format';
 import {
   buildBackupEnvelope,
   MAX_BACKUP_BYTES,
@@ -778,3 +794,511 @@ test('F11: Unified image source policy accepts local assets/valid Base64 and rej
     false,
   );
 });
+
+// ==================== FP08-R2 Regression Tests ====================
+
+test('F03: Room 30 x 4 m on roll 25 x 4 m splits across 2 rolls when seams allowed and rejects when disallowed', () => {
+  const room: RoomInput = {
+    id: 'r-long-30',
+    name: 'Long Corridor',
+    shape: 'rect',
+    lengthM: 30,
+    widthM: 4,
+    cutLengthM: 0,
+    cutWidthM: 0,
+    status: 'قيد الانتظار',
+  };
+
+  // Seams allowed (default) -> 2 rolls: 25m on Roll 1, 5m on Roll 2
+  const splitPlan = calcRoomCutPlan(
+    'p-f03',
+    room,
+    { rollWidthM: 4, rollLengthM: 25, allowAutoRotate: false, patternRepeatM: 0, cuttingAllowanceM: 0 },
+  );
+  assert.equal(splitPlan.isValid, true);
+  assert.equal(splitPlan.rollsNeeded, 2);
+  assert.equal(splitPlan.orderedAreaM2, 120);
+  assert.equal(splitPlan.netAreaM2, 120);
+  assert.equal(splitPlan.strips.length, 2);
+  assert.equal(splitPlan.strips[0].rollNumber, 1);
+  assert.equal(splitPlan.strips[0].cutLengthM, 25);
+  assert.equal(splitPlan.strips[1].rollNumber, 2);
+  assert.equal(splitPlan.strips[1].cutLengthM, 5);
+  assert.equal(new Set(splitPlan.strips.map((s) => s.pieceId)).size, 2);
+  assert.equal(
+    splitPlan.strips.reduce((sum, s) => sum + s.stripAreaM2, 0),
+    splitPlan.orderedAreaM2,
+  );
+  // Every roll must respect actual roll length capacity
+  const lengthByRoll = new Map<number, number>();
+  for (const s of splitPlan.strips) {
+    lengthByRoll.set(s.rollNumber, (lengthByRoll.get(s.rollNumber) ?? 0) + s.cutLengthM);
+  }
+  for (const usedLen of lengthByRoll.values()) {
+    assert.ok(usedLen <= 25 + 1e-9, `Roll exceeded capacity: ${usedLen}`);
+  }
+  assert.ok(splitPlan.warnings.length > 0);
+
+  // Respect pattern repeat when splitting: 28m with 2m repeat on 25m roll -> 24m + 4m
+  const repeatSplit = calcRoomCutPlan(
+    'p-f03-rep',
+    { ...room, lengthM: 28 },
+    { rollWidthM: 4, rollLengthM: 25, allowAutoRotate: false, patternRepeatM: 2, cuttingAllowanceM: 0 },
+  );
+  assert.equal(repeatSplit.isValid, true);
+  assert.equal(repeatSplit.rollsNeeded, 2);
+  assert.equal(repeatSplit.strips[0].cutLengthM, 24);
+  assert.equal(repeatSplit.strips[1].cutLengthM, 4);
+
+  // Seams disallowed -> rejected safely with zero rolls and clear reason
+  const rejectedPlan = calcRoomCutPlan(
+    'p-f03-noseam',
+    room,
+    { rollWidthM: 4, rollLengthM: 25, allowAutoRotate: false, allowSeams: false, patternRepeatM: 0, cuttingAllowanceM: 0 },
+  );
+  assert.equal(rejectedPlan.isValid, false);
+  assert.equal(rejectedPlan.rollsNeeded, 0);
+  assert.equal(rejectedPlan.orderedAreaM2, 0);
+  assert.equal(rejectedPlan.strips.length, 0);
+  assert.ok(rejectedPlan.warnings.length > 0);
+});
+
+test('F03: Prefers executable orientation over invalid orientation and never rotates restricted directional pile', () => {
+  const roomFree: RoomInput = {
+    id: 'r-rot-ok',
+    name: 'Hall',
+    shape: 'rect',
+    lengthM: 26,
+    widthM: 20,
+    cutLengthM: 0,
+    cutWidthM: 0,
+    status: 'قيد الانتظار',
+  };
+
+  // Normal (26m run) fails on 25m roll without seams; rotated (20m run) succeeds -> must pick rotated
+  const chosen = calcRoomCutPlan(
+    'p-pref',
+    roomFree,
+    { rollWidthM: 4, rollLengthM: 25, allowAutoRotate: true, allowSeams: false, patternRepeatM: 0, cuttingAllowanceM: 0 },
+  );
+  assert.equal(chosen.isValid, true);
+  assert.equal(chosen.orientation, 'rotated');
+  assert.ok(chosen.strips.every((s) => s.cutLengthM <= 25));
+
+  // Same room with restricted directional pile MUST NOT rotate contrary to pile direction
+  const restrictedNoSeam = calcRoomCutPlan(
+    'p-dir-block',
+    { ...roomFree, pileDirectionOverride: 'directional' },
+    { rollWidthM: 4, rollLengthM: 25, allowAutoRotate: true, allowSeams: false, patternRepeatM: 0, cuttingAllowanceM: 0 },
+  );
+  assert.equal(restrictedNoSeam.isValid, false);
+  assert.equal(restrictedNoSeam.orientation, 'normal');
+
+  const restrictedWithSeam = calcRoomCutPlan(
+    'p-dir-split',
+    { ...roomFree, pileDirectionOverride: 'directional' },
+    { rollWidthM: 4, rollLengthM: 25, allowAutoRotate: true, allowSeams: true, patternRepeatM: 0, cuttingAllowanceM: 0 },
+  );
+  assert.equal(restrictedWithSeam.isValid, true);
+  assert.equal(restrictedWithSeam.orientation, 'normal');
+  assert.ok(restrictedWithSeam.strips.every((s) => !s.isRotated));
+});
+
+test('F09: Financial Half-Up rounding produces 2.06 SAR VAT and 15.76 SAR total on 13.70 SAR subtotal', () => {
+  assert.equal(roundCurrency(13.7 * 0.15), 2.06);
+  const pricing = calculatePricing({
+    orderedAreaM2: 1,
+    netAreaM2: 1,
+    materialPricePerM2: 13.7,
+    underlayPricePerM2: 0,
+    installPricePerM2: 0,
+    transportCost: 0,
+    discountAmount: 0,
+    vatRatePct: 15,
+    hasRooms: true,
+  });
+  assert.equal(pricing.subtotalBeforeTax, 13.7);
+  assert.equal(pricing.vatAmount, 2.06);
+  assert.equal(pricing.grandTotal, 15.76);
+});
+
+test('F09: Geometric precision keeps room 4.004 x 4 m at full required area (16.016 m2) without rounding down', () => {
+  const room: RoomInput = {
+    id: 'r-4004',
+    name: 'Precision Room',
+    shape: 'rect',
+    lengthM: 4.004,
+    widthM: 4,
+    cutLengthM: 0,
+    cutWidthM: 0,
+    status: 'قيد الانتظار',
+  };
+  const exactRequired = 4.004 * 4; // 16.016
+  assert.equal(roomNetArea(room), 16.016);
+
+  const plan = calcRoomCutPlan(
+    'p-prec',
+    room,
+    { rollWidthM: 4, rollLengthM: 25, allowAutoRotate: false, patternRepeatM: 0, cuttingAllowanceM: 0 },
+  );
+  assert.equal(plan.isValid, true);
+  assert.equal(plan.strips[0].cutLengthM, 4.004);
+  assert.ok(plan.orderedAreaM2 >= exactRequired, `Ordered area ${plan.orderedAreaM2} < required ${exactRequired}`);
+  assert.equal(plan.orderedAreaM2, 16.016);
+  assert.equal(plan.netAreaM2, 16.016);
+  assert.equal(plan.wasteAreaM2, 0);
+});
+
+test('F06: Excessive dimensions, room counts, or generated piece counts are safely rejected without freezing', () => {
+  // Excessive room dimension
+  assert.equal(
+    validateRoomInput({
+      name: 'Too Big',
+      shape: 'rect',
+      lengthM: CUTTING_LIMITS.MAX_ROOM_DIMENSION_M + 1,
+      widthM: 4,
+      cutLengthM: 0,
+      cutWidthM: 0,
+    }).ok,
+    false,
+  );
+
+  // Excessive roll dimension
+  assert.equal(
+    validateRollConfig({
+      rollWidthM: CUTTING_LIMITS.MAX_ROLL_WIDTH_M + 1,
+      rollLengthM: 25,
+      patternRepeatM: 0,
+      cuttingAllowanceM: 0,
+    }).ok,
+    false,
+  );
+
+  // Extreme piece count inside nominally valid dimensions (500 x 500 on 1 x 1 roll -> 250,000 pieces)
+  const extremeSummary = calculateProjectCutting(
+    'p-extreme',
+    [
+      {
+        id: 'r-ext',
+        name: 'Extreme Hall',
+        shape: 'rect',
+        lengthM: 500,
+        widthM: 500,
+        cutLengthM: 0,
+        cutWidthM: 0,
+        status: 'قيد الانتظار',
+      },
+    ],
+    { rollWidthM: 1, rollLengthM: 1, allowAutoRotate: false, patternRepeatM: 0, cuttingAllowanceM: 0 },
+  );
+  assert.equal(extremeSummary.isValid, false);
+  assert.equal(extremeSummary.allPieces.length, 0);
+  assert.equal(extremeSummary.totalRollsNeeded, 0);
+  assert.ok(extremeSummary.warnings.length > 0);
+
+  // Excessive room count (> MAX_ROOMS_PER_PROJECT)
+  const tooManyRooms: RoomInput[] = Array.from({ length: CUTTING_LIMITS.MAX_ROOMS_PER_PROJECT + 1 }, (_, idx) => ({
+    id: `r-${idx}`,
+    name: `Room ${idx}`,
+    shape: 'rect',
+    lengthM: 4,
+    widthM: 4,
+    cutLengthM: 0,
+    cutWidthM: 0,
+    status: 'قيد الانتظار',
+  }));
+  const countRes = calculateProjectCutting(
+    'p-many',
+    tooManyRooms,
+    { rollWidthM: 4, rollLengthM: 25, allowAutoRotate: false, patternRepeatM: 0, cuttingAllowanceM: 0 },
+  );
+  assert.equal(countRes.isValid, false);
+  assert.equal(countRes.allPieces.length, 0);
+
+  // Backup restore also rejects excessive roll/room counts
+  const badBackup = JSON.stringify(
+    buildBackupEnvelope({
+      projects: [
+        {
+          id: 'p-bad-limit',
+          name: 'Limit Fail',
+          clientName: '',
+          clientPhone: '',
+          status: 'مسودة',
+          notes: '',
+          config: {
+            rollWidthM: CUTTING_LIMITS.MAX_ROLL_WIDTH_M + 5,
+            rollLengthM: 25,
+            allowAutoRotate: false,
+            patternRepeatM: 0,
+            cuttingAllowanceM: 0,
+            materialPricePerM2: 80,
+            underlayPricePerM2: 10,
+            installPricePerM2: 10,
+            transportCost: 0,
+            discountAmount: 0,
+            vatRatePct: 15,
+          },
+          rooms: [],
+          pieceStatuses: {},
+          createdAt: '2026-12-18T10:00:00.000Z',
+          updatedAt: '2026-12-18T10:00:00.000Z',
+        },
+      ],
+      activeProjectId: 'p-bad-limit',
+      catalog: [],
+      customScenes: [],
+      schedules: [],
+      studio: createInitialStudioState(),
+    }),
+  );
+  assert.equal(parseAndValidateBackup(badBackup).ok, false);
+});
+
+test('Studio 8-handle perspective geometry moves corners and full edges accurately', () => {
+  const quad: PerspectiveQuad = [
+    { x: 200, y: 300 }, // 0 TL
+    { x: 1000, y: 300 }, // 1 TR
+    { x: 1100, y: 700 }, // 2 BR
+    { x: 100, y: 700 }, // 3 BL
+  ];
+  const handles = getPerspectiveHandles(quad);
+  assert.equal(handles.length, 8);
+  assert.deepEqual(handles[4].point, { x: 600, y: 300 }); // top mid
+  assert.deepEqual(handles[5].point, { x: 1050, y: 500 }); // right mid
+  assert.deepEqual(handles[6].point, { x: 600, y: 700 }); // bottom mid
+  assert.deepEqual(handles[7].point, { x: 150, y: 500 }); // left mid
+
+  // Hit-testing corners & midpoints
+  assert.equal(hitTestPerspectiveHandle(quad, { x: 202, y: 301 }, 24), 0);
+  assert.equal(hitTestPerspectiveHandle(quad, { x: 604, y: 302 }, 24), 4);
+  assert.equal(hitTestPerspectiveHandle(quad, { x: 150, y: 500 }, 24), 7);
+  assert.equal(hitTestPerspectiveHandle(quad, { x: 600, y: 500 }, 24), -1);
+
+  // Dragging corner 0 moves only corner 0
+  const afterCorner = applyPerspectiveHandleDrag(quad, 0, 50, -40, { maxX: 1500, maxY: 840 });
+  assert.deepEqual(afterCorner[0], { x: 250, y: 260 });
+  assert.deepEqual(afterCorner[1], quad[1]);
+  assert.deepEqual(afterCorner[2], quad[2]);
+  assert.deepEqual(afterCorner[3], quad[3]);
+
+  // Dragging top edge midpoint 4 moves both TL (0) and TR (1)
+  const afterTopEdge = applyPerspectiveHandleDrag(quad, 4, 20, 40, { maxX: 1500, maxY: 840 });
+  assert.deepEqual(afterTopEdge[0], { x: 220, y: 340 });
+  assert.deepEqual(afterTopEdge[1], { x: 1020, y: 340 });
+  assert.deepEqual(afterTopEdge[2], quad[2]);
+  assert.deepEqual(afterTopEdge[3], quad[3]);
+
+  // Angle normalization wraps into (-180, 180]
+  assert.equal(normalizeAngleDeg(0), 0);
+  assert.equal(normalizeAngleDeg(195), -165);
+  assert.equal(normalizeAngleDeg(-195), 165);
+  assert.equal(normalizeAngleDeg(180), 180);
+  assert.equal(normalizeAngleDeg(-180), 180);
+});
+
+test('Arabic-Indic and Persian digits normalize cleanly to English ASCII digits', () => {
+  assert.equal(toEnDigits('٣٠٫٥'), '30.5');
+  assert.equal(toEnDigits('١٬٢٥٠٫٧٥'), '1250.75');
+  assert.equal(toEnDigits('۴۲٫۰'), '42.0');
+  assert.equal(parseStrictNumber('٣٠٫٥'), 30.5);
+  assert.equal(parseStrictNumber('١٢'), 12);
+  assert.match(generateQuoteNumber(7), /^QT-\d{4}-007$/);
+});
+
+test('Rotated prop OBB hit-testing and rotate/scale handle positions match transform', () => {
+  const prop = {
+    x: 500,
+    y: 400,
+    width: 200,
+    height: 100,
+    scale: 1,
+    rotation: 90,
+    flipX: false,
+    yawDeg: 0,
+  };
+  const handles = getPropHandlePositions(prop);
+  // prop.x, prop.y is top-left (500,400), so center of 200x100 is (600,450)
+  assert.deepEqual(handles.center, { x: 600, y: 450 });
+  // When rotated +90 deg, top (0,-50-32) moves right (+82,0) from center -> (682, 450)
+  assert.ok(handles.rotate.x > 650);
+  assert.ok(Math.abs(handles.rotate.y - 450) < 1e-4);
+  // Point along rotated height (600, 530) is inside rotated 100x200 box, outside unrotated 200x100 box
+  assert.equal(isPointInRotatedProp(prop, { x: 600, y: 530 }), true);
+  assert.equal(isPointInRotatedProp(prop, { x: 680, y: 450 }), false);
+  // Center is always inside
+  assert.equal(isPointInRotatedProp(prop, { x: 600, y: 450 }), true);
+});
+
+test('Carpet tiles engine rounds UP to full boxes and applies pattern waste defaults', () => {
+  const rooms: RoomInput[] = [
+    { id: 'rt', name: 'Office', shape: 'rect', lengthM: 10, widthM: 5, cutLengthM: 0, cutWidthM: 0, status: 'قيد الانتظار' },
+  ];
+  const qt = calculateTileSystem(rooms, {
+    rollWidthM: 4, rollLengthM: 25, allowAutoRotate: false, patternRepeatM: 0, cuttingAllowanceM: 0,
+    materialPricePerM2: 75, underlayPricePerM2: 0, installPricePerM2: 12, transportCost: 0, discountAmount: 0, vatRatePct: 15,
+    flooringSystem: 'tiles', tileWidthCm: 50, tileLengthCm: 50, piecesPerBox: 20, boxCoverageM2: 5, tilePattern: 'quarter_turn',
+  });
+  // 50 m2 * 1.07 = 53.5 m2 -> ceil(53.5 / 5) = 11 boxes (55 m2 ordered)
+  assert.equal(qt.totalNetAreaM2, 50);
+  assert.equal(qt.wastePct, 7);
+  assert.equal(qt.boxesNeeded, 11);
+  assert.equal(qt.totalOrderedAreaM2, 55);
+  assert.ok(qt.spareTiles > 0);
+
+  const hb = calculateTileSystem(rooms, {
+    rollWidthM: 4, rollLengthM: 25, allowAutoRotate: false, patternRepeatM: 0, cuttingAllowanceM: 0,
+    materialPricePerM2: 75, underlayPricePerM2: 0, installPricePerM2: 12, transportCost: 0, discountAmount: 0, vatRatePct: 15,
+    flooringSystem: 'tiles', tileWidthCm: 50, tileLengthCm: 50, piecesPerBox: 20, boxCoverageM2: 5, tilePattern: 'herringbone',
+  });
+  // 50 m2 * 1.15 = 57.5 m2 -> ceil(57.5 / 5) = 12 boxes (60 m2 ordered)
+  assert.equal(hb.wastePct, 15);
+  assert.equal(hb.boxesNeeded, 12);
+  assert.equal(hb.totalOrderedAreaM2, 60);
+  assert.ok(hb.warnings.length > 0);
+});
+
+test('Mosque engine deducts internal columns and computes worshipper capacity at 0.60m', () => {
+  const rooms: RoomInput[] = [
+    {
+      id: 'rm',
+      name: 'Main Hall',
+      shape: 'rect',
+      lengthM: 12.5,
+      widthM: 12,
+      cutLengthM: 0,
+      cutWidthM: 0,
+      columnCount: 4,
+      columnAreaM2: 0.5,
+      status: 'قيد الانتظار',
+    },
+  ];
+  const res = calculateMosqueSystem(rooms, {
+    rollWidthM: 4, rollLengthM: 25, allowAutoRotate: false, patternRepeatM: 0, cuttingAllowanceM: 0,
+    materialPricePerM2: 110, underlayPricePerM2: 15, installPricePerM2: 12, transportCost: 0, discountAmount: 0, vatRatePct: 15,
+    flooringSystem: 'mosque', mosqueRowWidthM: 1.25, qiblaAngleDeg: 5,
+  });
+  assert.equal(res.totalGrossAreaM2, 150);
+  assert.equal(res.totalColumnDeductionM2, 2);
+  assert.equal(res.totalNetAreaM2, 148);
+  assert.equal(res.totalRowCount, 10);
+  assert.equal(res.totalRowLinearM, 120);
+  // usableLinear = 120 - (2 / 1.25) = 118.4 -> floor(118.4 / 0.6) = 197
+  assert.equal(res.totalEstimatedWorshippers, 197);
+  assert.ok(res.warnings.length > 0);
+});
+
+test('Area rug engine computes rect/round/oval areas, perimeters, finishing cost, and extras pricing', () => {
+  const rooms: RoomInput[] = [
+    { id: 'r1', name: 'Rect', shape: 'rect', lengthM: 3, widthM: 2, cutLengthM: 0, cutWidthM: 0, rugShape: 'rect', quantity: 2, status: 'قيد الانتظار' },
+    { id: 'r2', name: 'Round', shape: 'rect', lengthM: 2, widthM: 2, cutLengthM: 0, cutWidthM: 0, rugShape: 'round', quantity: 1, status: 'قيد الانتظار' },
+  ];
+  const config = {
+    rollWidthM: 4, rollLengthM: 25, allowAutoRotate: false, patternRepeatM: 0, cuttingAllowanceM: 0,
+    materialPricePerM2: 100, underlayPricePerM2: 0, installPricePerM2: 0, transportCost: 0, discountAmount: 0, vatRatePct: 15,
+    flooringSystem: 'area_rug' as const, rugFinishingType: 'overlock' as const, rugFinishingRatePerM: 10,
+    skirtingLinearM: 10, skirtingRatePerM: 20, removalRatePerM2: 0, adhesiveRatePerM2: 0,
+  };
+  const rugRes = calculateAreaRugSystem(rooms, config);
+  assert.equal(rugRes.totalPieces, 3);
+  assert.ok(Math.abs(rugRes.totalNetAreaM2 - (12 + Math.PI)) < 0.01);
+  assert.ok(Math.abs(rugRes.totalPerimeterM - (20 + Math.PI * 2)) < 0.02);
+  assert.ok(Math.abs(rugRes.finishingCost - roundCurrency(rugRes.totalPerimeterM * 10)) < 0.01);
+
+  const extras = calculateProjectExtras(rugRes.totalNetAreaM2, rugRes.finishingCost, config, true);
+  assert.equal(extras.skirtingCost, 200);
+  assert.equal(extras.totalExtrasCost, roundCurrency(200 + rugRes.finishingCost));
+
+  const price = calculatePricing({
+    orderedAreaM2: 10,
+    netAreaM2: 10,
+    materialPricePerM2: 100,
+    underlayPricePerM2: 0,
+    installPricePerM2: 0,
+    transportCost: 0,
+    discountAmount: 0,
+    vatRatePct: 15,
+    hasRooms: true,
+    extraFixedCost: extras.totalExtrasCost,
+  });
+  assert.equal(price.extrasCost, extras.totalExtrasCost);
+  assert.equal(price.subtotalBeforeTax, roundCurrency(1000 + extras.totalExtrasCost));
+});
+
+test('Backup round-trip preserves yawDeg, flooringSystem, tilePattern, and quote metadata while remaining v2 compatible', () => {
+  const baseStudio = createInitialStudioState();
+  const studioWithYaw = {
+    ...baseStudio,
+    props: [
+      {
+        id: 'prop-yaw',
+        assetId: 'sofa-beige',
+        name: 'Sofa',
+        imageUrl: '/assets/furniture/sofa-beige.png',
+        x: 400,
+        y: 400,
+        width: 240,
+        height: 120,
+        scale: 1,
+        rotation: 12,
+        yawDeg: -28,
+        flipX: false,
+        zIndex: 1,
+        opacity: 1,
+        shadow: 0.4,
+        locked: false,
+      },
+    ],
+  };
+  const proj: ProjectRecord = {
+    id: 'p-meta',
+    name: 'Tile Office',
+    clientName: 'Client',
+    clientPhone: '966500000000',
+    status: 'مسودة',
+    quoteNumber: 'QT-2026-099',
+    validityDays: 21,
+    paymentTerms: '100% مقدم',
+    notes: '',
+    config: {
+      flooringSystem: 'tiles',
+      tilePattern: 'herringbone',
+      tileWidthCm: 50,
+      tileLengthCm: 50,
+      piecesPerBox: 20,
+      boxCoverageM2: 5,
+      rollWidthM: 4,
+      rollLengthM: 25,
+      allowAutoRotate: true,
+      allowSeams: false,
+      patternRepeatM: 0,
+      cuttingAllowanceM: 0,
+      materialPricePerM2: 80,
+      underlayPricePerM2: 0,
+      installPricePerM2: 12,
+      transportCost: 200,
+      discountAmount: 0,
+      vatRatePct: 15,
+    },
+    rooms: [],
+    pieceStatuses: {},
+    createdAt: '2026-12-18T10:00:00.000Z',
+    updatedAt: '2026-12-18T10:00:00.000Z',
+  };
+  const env = buildBackupEnvelope({
+    projects: [proj],
+    activeProjectId: proj.id,
+    catalog: [],
+    customScenes: [],
+    schedules: [],
+    studio: studioWithYaw,
+  });
+  const parsed = parseAndValidateBackup(JSON.stringify(env));
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.envelope!.data.studio.props[0].yawDeg, -28);
+  assert.equal(parsed.envelope!.data.projects[0].quoteNumber, 'QT-2026-099');
+  assert.equal(parsed.envelope!.data.projects[0].validityDays, 21);
+  assert.equal(parsed.envelope!.data.projects[0].config.flooringSystem, 'tiles');
+  assert.equal(parsed.envelope!.data.projects[0].config.tilePattern, 'herringbone');
+});
+

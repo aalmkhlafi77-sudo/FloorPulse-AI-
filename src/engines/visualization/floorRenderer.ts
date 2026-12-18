@@ -1,6 +1,13 @@
 import { MaterialLayerConfig, Point2D, StudioState, StudioTool } from '../../types';
 import { SCENE_CANVAS_HEIGHT, SCENE_CANVAS_WIDTH } from '../../data/seed';
-import { applyHomography, computeHomography, getFitScale, ViewportTransform } from './homography';
+import {
+  applyHomography,
+  clampHandlePoint,
+  computeHomography,
+  getFitScale,
+  getPerspectiveHandles,
+  ViewportTransform,
+} from './homography';
 
 export interface RenderResources {
   sceneImage: HTMLImageElement | null;
@@ -55,11 +62,12 @@ function buildFlatTextureCanvas(
     return canvas;
   }
 
-  const tileM = Math.max(0.25, layer.tileSizeM);
+  const tileM = Math.max(0.2, layer.tileSizeM);
+  const tileW_M = Math.max(0.2, layer.tileWidthM ?? tileM);
   const pxPerM_X = outW / Math.max(1, roomWidthM);
   const pxPerM_Y = outH / Math.max(1, roomLengthM);
-  const tileW = Math.max(36, pxPerM_X * tileM);
-  const tileH = Math.max(36, pxPerM_Y * tileM);
+  const tileW = Math.max(32, pxPerM_X * tileW_M);
+  const tileH = Math.max(32, pxPerM_Y * tileM);
 
   const patCanvas = document.createElement('canvas');
   patCanvas.width = Math.round(tileW);
@@ -74,34 +82,84 @@ function buildFlatTextureCanvas(
   ctx.save();
   if (layer.layingMode === 'center_rug') {
     const m = Math.max(0.05, Math.min(0.32, layer.rugMarginRatio));
-    const rx = outW * m;
-    const ry = outH * m;
-    const rw = outW * (1 - m * 2);
-    const rh = outH * (1 - m * 2);
+    const rw = layer.rugWidthM && layer.rugWidthM > 0
+      ? Math.min(outW * 0.94, Math.max(outW * 0.2, pxPerM_X * layer.rugWidthM))
+      : outW * (1 - m * 2);
+    const rh = layer.rugLengthM && layer.rugLengthM > 0
+      ? Math.min(outH * 0.94, Math.max(outH * 0.2, pxPerM_Y * layer.rugLengthM))
+      : outH * (1 - m * 2);
+    const rx = (outW - rw) / 2;
+    const ry = (outH - rh) / 2;
+    const rugShape = layer.rugShape ?? 'rect';
+
     ctx.shadowColor = 'rgba(0,0,0,0.45)';
     ctx.shadowBlur = 18;
     ctx.fillStyle = '#1E1B18';
-    ctx.fillRect(rx, ry, rw, rh);
-    ctx.shadowBlur = 0;
     ctx.beginPath();
-    ctx.rect(rx, ry, rw, rh);
+    if (rugShape === 'round') {
+      const r = Math.min(rw, rh) / 2;
+      ctx.arc(outW / 2, outH / 2, r, 0, Math.PI * 2);
+    } else if (rugShape === 'oval') {
+      ctx.ellipse(outW / 2, outH / 2, rw / 2, rh / 2, 0, 0, Math.PI * 2);
+    } else {
+      ctx.rect(rx, ry, rw, rh);
+    }
+    ctx.fill();
+    ctx.shadowBlur = 0;
     ctx.clip();
   }
 
+  const effectiveRot =
+    layer.layingMode === 'mosque_rows'
+      ? layer.rotationDeg + (layer.qiblaAngleDeg ?? 0)
+      : layer.rotationDeg;
+
   ctx.translate(outW / 2 + layer.offsetX * 2, outH / 2 + layer.offsetY * 2);
-  ctx.rotate((layer.rotationDeg * Math.PI) / 180);
+  ctx.rotate((effectiveRot * Math.PI) / 180);
   if (layer.skewX !== 0) {
     ctx.transform(1, 0, layer.skewX, 1, 0, 0);
   }
   ctx.translate(-outW / 2, -outH / 2);
-  ctx.fillStyle = pattern;
-  ctx.fillRect(-outW, -outH, outW * 3, outH * 3);
 
-  // Subtle mosque row seam highlights for authentic prayer line visualization
+  if (layer.layingMode === 'tiles_grid') {
+    const tPat = layer.tilePattern ?? 'quarter_turn';
+    const startX = -Math.ceil(outW / tileW) * tileW;
+    const startY = -Math.ceil(outH / tileH) * tileH;
+    const endX = outW * 2;
+    const endY = outH * 2;
+    let rowIdx = 0;
+    for (let y = startY; y < endY; y += tileH) {
+      let colIdx = 0;
+      const rowShift = tPat === 'brick' || tPat === 'ashlar' ? (rowIdx % 2 === 1 ? tileW * 0.5 : 0) : 0;
+      for (let x = startX - tileW; x < endX; x += tileW) {
+        const dx = x + rowShift;
+        ctx.save();
+        ctx.translate(dx + tileW / 2, y + tileH / 2);
+        if (tPat === 'quarter_turn' && (rowIdx + colIdx) % 2 === 1) {
+          ctx.rotate(Math.PI / 2);
+        } else if (tPat === 'herringbone') {
+          ctx.rotate((rowIdx + colIdx) % 2 === 0 ? Math.PI / 4 : -Math.PI / 4);
+        }
+        ctx.drawImage(patCanvas, -tileW / 2, -tileH / 2, tileW, tileH);
+        ctx.strokeStyle = 'rgba(15, 23, 42, 0.34)';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(-tileW / 2, -tileH / 2, tileW, tileH);
+        ctx.restore();
+        colIdx += 1;
+      }
+      rowIdx += 1;
+    }
+  } else {
+    ctx.fillStyle = pattern;
+    ctx.fillRect(-outW, -outH, outW * 3, outH * 3);
+  }
+
+  // Authentic mosque prayer rows respecting row width (1.20/1.25/1.30m) & qibla angle
   if (layer.layingMode === 'mosque_rows') {
-    const rows = Math.max(4, Math.round(roomLengthM / 1.25));
+    const rowW = Math.max(0.9, Math.min(2, layer.mosqueRowWidthM ?? 1.25));
+    const rows = Math.max(3, Math.round(roomLengthM / rowW));
     const rowStep = outH / rows;
-    ctx.strokeStyle = 'rgba(245, 196, 81, 0.72)';
+    ctx.strokeStyle = 'rgba(245, 196, 81, 0.78)';
     ctx.lineWidth = 4;
     for (let r = 0; r <= rows; r++) {
       const y = r * rowStep;
@@ -115,9 +173,24 @@ function buildFlatTextureCanvas(
 
   if (layer.layingMode === 'center_rug') {
     const m = Math.max(0.05, Math.min(0.32, layer.rugMarginRatio));
-    ctx.strokeStyle = 'rgba(245, 196, 81, 0.65)';
+    const rw = layer.rugWidthM && layer.rugWidthM > 0
+      ? Math.min(outW * 0.94, Math.max(outW * 0.2, pxPerM_X * layer.rugWidthM))
+      : outW * (1 - m * 2);
+    const rh = layer.rugLengthM && layer.rugLengthM > 0
+      ? Math.min(outH * 0.94, Math.max(outH * 0.2, pxPerM_Y * layer.rugLengthM))
+      : outH * (1 - m * 2);
+    const rugShape = layer.rugShape ?? 'rect';
+    ctx.strokeStyle = 'rgba(245, 196, 81, 0.72)';
     ctx.lineWidth = 8;
-    ctx.strokeRect(outW * m + 4, outH * m + 4, outW * (1 - m * 2) - 8, outH * (1 - m * 2) - 8);
+    ctx.beginPath();
+    if (rugShape === 'round') {
+      ctx.arc(outW / 2, outH / 2, Math.max(12, Math.min(rw, rh) / 2 - 4), 0, Math.PI * 2);
+    } else if (rugShape === 'oval') {
+      ctx.ellipse(outW / 2, outH / 2, Math.max(12, rw / 2 - 4), Math.max(12, rh / 2 - 4), 0, 0, Math.PI * 2);
+    } else {
+      ctx.rect((outW - rw) / 2 + 4, (outH - rh) / 2 + 4, rw - 8, rh - 8);
+    }
+    ctx.stroke();
   }
 
   return canvas;
@@ -312,7 +385,16 @@ function drawProps(
     const dh = prop.height * prop.scale;
     ctx.translate(prop.x + dw / 2, prop.y + dh / 2);
     ctx.rotate((prop.rotation * Math.PI) / 180);
+
+    // Apply continuous horizontal yaw/facing foreshortening + subtle perspective shear
+    const yawDeg = prop.yawDeg ?? 0;
+    const yawRad = (yawDeg * Math.PI) / 180;
+    const yawScaleX = Math.max(0.55, Math.cos(yawRad * 0.85));
+    const yawSkewY = Math.sin(yawRad) * 0.2;
+
+    ctx.save();
     if (prop.flipX) ctx.scale(-1, 1);
+    ctx.transform(yawScaleX, yawSkewY, 0, 1, 0, 0);
     ctx.globalAlpha = prop.opacity;
 
     if (prop.shadow > 0) {
@@ -322,14 +404,50 @@ function drawProps(
     }
 
     ctx.drawImage(img, -dw / 2, -dh / 2, dw, dh);
+    ctx.restore();
 
     if (!options.cleanExport && prop.id === state.selectedPropId && options.activeTool === 'prop') {
+      const invZ = 1 / Math.max(0.5, options.zoom);
       ctx.shadowBlur = 0;
       ctx.shadowOffsetY = 0;
       ctx.strokeStyle = prop.locked ? '#94A3B8' : '#F5C451';
-      ctx.lineWidth = 2.5 / Math.max(0.5, options.zoom);
-      ctx.setLineDash([8, 5]);
+      ctx.lineWidth = 2.4 * invZ;
+      ctx.setLineDash([8 * invZ, 5 * invZ]);
       ctx.strokeRect(-dw / 2 - 4, -dh / 2 - 4, dw + 8, dh + 8);
+      ctx.setLineDash([]);
+
+      if (!prop.locked) {
+        // Free rotation handle connected by a stem above the piece
+        const stem = 32 * invZ;
+        ctx.strokeStyle = '#F5C451';
+        ctx.lineWidth = 2 * invZ;
+        ctx.beginPath();
+        ctx.moveTo(0, -dh / 2 - 4);
+        ctx.lineTo(0, -dh / 2 - stem);
+        ctx.stroke();
+
+        ctx.fillStyle = '#F5C451';
+        ctx.strokeStyle = '#080F1D';
+        ctx.lineWidth = 2.2 * invZ;
+        ctx.beginPath();
+        ctx.arc(0, -dh / 2 - stem, 9.5 * invZ, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        // Small rotation glyph dot inside knob
+        ctx.fillStyle = '#080F1D';
+        ctx.font = `700 ${Math.round(11 * invZ)}px Cairo, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.fillText('↻', 0, -dh / 2 - stem + 4 * invZ);
+
+        // Bottom-right free resize handle
+        const sr = 7.5 * invZ;
+        ctx.fillStyle = '#38BDF8';
+        ctx.strokeStyle = '#080F1D';
+        ctx.lineWidth = 2 * invZ;
+        ctx.fillRect(dw / 2 + 4 - sr, dh / 2 + 4 - sr, sr * 2, sr * 2);
+        ctx.strokeRect(dw / 2 + 4 - sr, dh / 2 + 4 - sr, sr * 2, sr * 2);
+      }
     }
     ctx.restore();
   }
@@ -417,21 +535,37 @@ function drawEditingOverlays(
       }
     }
 
-    const labels = ['أمام يمين', 'أمام يسار', 'خلف يسار', 'خلف يمين'];
-    q.forEach((pt, idx) => {
-      const hovered = options.hoveredHandle?.type === 'quad' && options.hoveredHandle.index === idx;
-      ctx.fillStyle = hovered ? '#FFFFFF' : '#38BDF8';
-      ctx.strokeStyle = '#080F1D';
-      ctx.lineWidth = 2.5 * invZ;
-      ctx.beginPath();
-      ctx.arc(pt.x, pt.y, (hovered ? 12 : 9.5) * invZ, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle = '#080F1D';
-      ctx.font = `700 ${Math.round(12 * invZ)}px Cairo, sans-serif`;
-      ctx.textAlign = 'center';
-      ctx.fillText(String(idx + 1), pt.x, pt.y + 4 * invZ);
-      void labels;
+    const handles = getPerspectiveHandles(q);
+    handles.forEach((h) => {
+      const dp = clampHandlePoint(h.point, SCENE_CANVAS_WIDTH, SCENE_CANVAS_HEIGHT, 16);
+      const hovered = options.hoveredHandle?.type === 'quad' && options.hoveredHandle.index === h.index;
+      if (h.kind === 'corner') {
+        ctx.fillStyle = hovered ? '#FFFFFF' : '#38BDF8';
+        ctx.strokeStyle = '#080F1D';
+        ctx.lineWidth = 2.5 * invZ;
+        ctx.beginPath();
+        ctx.arc(dp.x, dp.y, (hovered ? 12.5 : 10.5) * invZ, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#080F1D';
+        ctx.font = `700 ${Math.round(12 * invZ)}px Cairo, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.fillText(String(h.index + 1), dp.x, dp.y + 4 * invZ);
+      } else {
+        // Edge midpoint handle rendered as a distinct gold diamond
+        const r = (hovered ? 11 : 9) * invZ;
+        ctx.fillStyle = hovered ? '#FFFFFF' : '#F5C451';
+        ctx.strokeStyle = '#080F1D';
+        ctx.lineWidth = 2.2 * invZ;
+        ctx.beginPath();
+        ctx.moveTo(dp.x, dp.y - r);
+        ctx.lineTo(dp.x + r, dp.y);
+        ctx.lineTo(dp.x, dp.y + r);
+        ctx.lineTo(dp.x - r, dp.y);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
     });
     ctx.restore();
   }

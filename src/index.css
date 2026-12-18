@@ -63,6 +63,18 @@ html.dark {
   unicode-bidi: isolate;
 }
 
+input[type="number"],
+input[type="date"],
+input[type="time"],
+input[inputmode="decimal"],
+input[inputmode="numeric"] {
+  font-family: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+  direction: ltr;
+  unicode-bidi: isolate;
+  text-align: left;
+}
+
 /* Custom subtle scrollbars for independent sidebar scroll */
 .fp-scroll {
   scrollbar-width: thin;

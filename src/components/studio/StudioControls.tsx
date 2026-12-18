@@ -45,17 +45,18 @@ interface StudioControlsProps {
   onAddFurniture: (asset: FurnitureAsset) => void;
   onUploadFurniturePng: (e: ChangeEvent<HTMLInputElement>) => void;
   onTransformProp: (
-    action: 'flip' | 'front' | 'back' | 'duplicate' | 'lock' | 'delete' | 'scaleUp' | 'scaleDown' | 'rotLeft' | 'rotRight',
+    action: 'flip' | 'front' | 'back' | 'duplicate' | 'lock' | 'delete' | 'scaleUp' | 'scaleDown' | 'rotLeft' | 'rotRight' | 'resetRot',
   ) => void;
-  onUpdateSelectedProp: (patch: { opacity?: number; shadow?: number }) => void;
+  onUpdateSelectedProp: (patch: { opacity?: number; shadow?: number; rotation?: number; yawDeg?: number }) => void;
   onSelectProp: (id: string) => void;
   onSendToCalculator: (roomName: string) => void;
 }
 
 const LAYING_MODES: { id: LayingMode; label: string }[] = [
   { id: 'wall_to_wall', label: 'جدار إلى جدار' },
-  { id: 'center_rug', label: 'سجاد وسطي' },
   { id: 'mosque_rows', label: 'صفوف مساجد' },
+  { id: 'tiles_grid', label: 'كاربت تايلز / بلاط' },
+  { id: 'center_rug', label: 'سجاد قطع وسطي' },
   { id: 'blank', label: 'بدون خامة' },
 ];
 
@@ -215,6 +216,9 @@ export function StudioControls({
               <span className="text-[11px] text-[var(--fp-muted)]">الطول (m)</span>
               <input
                 type="number"
+                lang="en-US"
+                dir="ltr"
+                inputMode="decimal"
                 min="0.5"
                 step="0.1"
                 value={studio.roomLengthM}
@@ -229,6 +233,9 @@ export function StudioControls({
               <span className="text-[11px] text-[var(--fp-muted)]">العرض (m)</span>
               <input
                 type="number"
+                lang="en-US"
+                dir="ltr"
+                inputMode="decimal"
                 min="0.5"
                 step="0.1"
                 value={studio.roomWidthM}
@@ -246,6 +253,9 @@ export function StudioControls({
                 <span className="text-[11px] text-[var(--fp-muted)]">طول الاقتطاع (m)</span>
                 <input
                   type="number"
+                  lang="en-US"
+                  dir="ltr"
+                  inputMode="decimal"
                   min="0.1"
                   step="0.1"
                   value={studio.cutLengthM}
@@ -262,6 +272,9 @@ export function StudioControls({
                 <span className="text-[11px] text-[var(--fp-muted)]">عرض الاقتطاع (m)</span>
                 <input
                   type="number"
+                  lang="en-US"
+                  dir="ltr"
+                  inputMode="decimal"
                   min="0.1"
                   step="0.1"
                   value={studio.cutWidthM}
@@ -309,20 +322,168 @@ export function StudioControls({
         </div>
 
         {activeLayer.layingMode === 'center_rug' && (
-          <label className="block space-y-1">
-            <div className="flex justify-between text-[11px]">
-              <span className="text-[var(--fp-muted)]">هامش السجادة الوسطية</span>
-              <span className="font-num">{Math.round(activeLayer.rugMarginRatio * 100)}%</span>
+          <div className="space-y-2 rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] p-2">
+            <div className="grid grid-cols-3 gap-1">
+              {([
+                ['rect', 'مستطيلة'],
+                ['round', 'دائرية'],
+                ['oval', 'بيضاوية'],
+              ] as const).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => onUpdateLayer({ rugShape: id }, true)}
+                  className={`rounded border py-1 text-[10px] font-semibold ${
+                    (activeLayer.rugShape ?? 'rect') === id
+                      ? 'border-[var(--fp-gold)] bg-amber-500/15 text-[var(--fp-gold)]'
+                      : 'border-[var(--fp-border)] text-[var(--fp-muted)]'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
             </div>
-            <input
-              type="range"
-              min="5"
-              max="30"
-              value={Math.round(activeLayer.rugMarginRatio * 100)}
-              onChange={(e) => onUpdateLayer({ rugMarginRatio: Number(e.target.value) / 100 })}
-              className="w-full accent-[#F5C451]"
-            />
-          </label>
+            <div className="grid grid-cols-2 gap-1.5">
+              <label className="space-y-0.5">
+                <span className="text-[10px] text-[var(--fp-muted)]">طول السجادة (m)</span>
+                <input
+                  type="number"
+                  lang="en-US"
+                  dir="ltr"
+                  inputMode="decimal"
+                  min="0.5"
+                  step="0.1"
+                  value={activeLayer.rugLengthM ?? ''}
+                  placeholder="تلقائي"
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    onUpdateLayer({ rugLengthM: Number.isFinite(v) && v > 0 ? v : undefined });
+                  }}
+                  className="w-full rounded border border-[var(--fp-border)] bg-[var(--fp-surface-alt)] px-2 py-1 text-[11px] font-num"
+                />
+              </label>
+              <label className="space-y-0.5">
+                <span className="text-[10px] text-[var(--fp-muted)]">عرض السجادة (m)</span>
+                <input
+                  type="number"
+                  lang="en-US"
+                  dir="ltr"
+                  inputMode="decimal"
+                  min="0.5"
+                  step="0.1"
+                  value={activeLayer.rugWidthM ?? ''}
+                  placeholder="تلقائي"
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    onUpdateLayer({ rugWidthM: Number.isFinite(v) && v > 0 ? v : undefined });
+                  }}
+                  className="w-full rounded border border-[var(--fp-border)] bg-[var(--fp-surface-alt)] px-2 py-1 text-[11px] font-num"
+                />
+              </label>
+            </div>
+            <label className="block space-y-1">
+              <div className="flex justify-between text-[10px]">
+                <span className="text-[var(--fp-muted)]">هامش السجادة (عند الوضع التلقائي)</span>
+                <span className="font-num">{Math.round(activeLayer.rugMarginRatio * 100)}%</span>
+              </div>
+              <input
+                type="range"
+                min="5"
+                max="30"
+                value={Math.round(activeLayer.rugMarginRatio * 100)}
+                onChange={(e) => onUpdateLayer({ rugMarginRatio: Number(e.target.value) / 100 })}
+                className="w-full accent-[#F5C451]"
+              />
+            </label>
+          </div>
+        )}
+
+        {activeLayer.layingMode === 'mosque_rows' && (
+          <div className="space-y-2 rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] p-2">
+            <div className="grid grid-cols-3 gap-1">
+              {[1.2, 1.25, 1.3].map((rw) => (
+                <button
+                  key={rw}
+                  type="button"
+                  onClick={() => onUpdateLayer({ mosqueRowWidthM: rw }, true)}
+                  className={`rounded border py-1 text-[10px] font-num font-semibold ${
+                    (activeLayer.mosqueRowWidthM ?? 1.25) === rw
+                      ? 'border-[var(--fp-gold)] bg-amber-500/15 text-[var(--fp-gold)]'
+                      : 'border-[var(--fp-border)] text-[var(--fp-muted)]'
+                  }`}
+                >
+                  {rw.toFixed(2)}m
+                </button>
+              ))}
+            </div>
+            <label className="block space-y-1">
+              <div className="flex justify-between text-[10px]">
+                <span className="text-[var(--fp-muted)]">زاوية اتجاه القبلة</span>
+                <span className="font-num">{Math.round(activeLayer.qiblaAngleDeg ?? 0)}°</span>
+              </div>
+              <input
+                type="range"
+                min="-45"
+                max="45"
+                step="1"
+                value={Math.round(activeLayer.qiblaAngleDeg ?? 0)}
+                onChange={(e) => onUpdateLayer({ qiblaAngleDeg: Number(e.target.value) })}
+                className="w-full accent-[#F5C451]"
+              />
+            </label>
+          </div>
+        )}
+
+        {activeLayer.layingMode === 'tiles_grid' && (
+          <div className="space-y-2 rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] p-2">
+            <select
+              value={activeLayer.tilePattern ?? 'quarter_turn'}
+              onChange={(e) => onUpdateLayer({ tilePattern: e.target.value as MaterialLayerConfig['tilePattern'] }, true)}
+              className="w-full rounded border border-[var(--fp-border)] bg-[var(--fp-surface-alt)] px-2 py-1 text-[11px] font-semibold"
+            >
+              <option value="monolithic">متوازي (Monolithic)</option>
+              <option value="quarter_turn">ربع دورة (Quarter-Turn)</option>
+              <option value="ashlar">متداخل (Ashlar)</option>
+              <option value="brick">طوب (Brick 50%)</option>
+              <option value="herringbone">هرنغبون (Herringbone)</option>
+            </select>
+            <div className="grid grid-cols-2 gap-1.5">
+              <label className="space-y-0.5">
+                <span className="text-[10px] text-[var(--fp-muted)]">طول البلاطة (m)</span>
+                <input
+                  type="number"
+                  lang="en-US"
+                  dir="ltr"
+                  inputMode="decimal"
+                  min="0.2"
+                  step="0.05"
+                  value={activeLayer.tileSizeM}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    if (Number.isFinite(v) && v >= 0.2) onUpdateLayer({ tileSizeM: v });
+                  }}
+                  className="w-full rounded border border-[var(--fp-border)] bg-[var(--fp-surface-alt)] px-2 py-1 text-[11px] font-num"
+                />
+              </label>
+              <label className="space-y-0.5">
+                <span className="text-[10px] text-[var(--fp-muted)]">عرض البلاطة (m)</span>
+                <input
+                  type="number"
+                  lang="en-US"
+                  dir="ltr"
+                  inputMode="decimal"
+                  min="0.2"
+                  step="0.05"
+                  value={activeLayer.tileWidthM ?? activeLayer.tileSizeM}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    if (Number.isFinite(v) && v >= 0.2) onUpdateLayer({ tileWidthM: v });
+                  }}
+                  className="w-full rounded border border-[var(--fp-border)] bg-[var(--fp-surface-alt)] px-2 py-1 text-[11px] font-num"
+                />
+              </label>
+            </div>
+          </div>
         )}
 
         <div className="grid grid-cols-2 gap-1.5">
@@ -501,9 +662,98 @@ export function StudioControls({
                   </button>
                   <button type="button" onClick={() => onTransformProp('delete')} title="حذف القطعة" className="grid h-8 place-items-center rounded border border-red-500/40 text-red-400 hover:bg-red-500/10"><Trash2 className="h-3.5 w-3.5" /></button>
                 </div>
-                <div className="grid grid-cols-2 gap-1">
-                  <button type="button" onClick={() => onTransformProp('rotRight')} className="rounded border border-[var(--fp-border)] py-1 text-[11px] hover:bg-slate-500/10">تدوير +10°</button>
-                  <button type="button" onClick={() => onTransformProp('rotLeft')} className="rounded border border-[var(--fp-border)] py-1 text-[11px] hover:bg-slate-500/10">تدوير -10°</button>
+                <button
+                  type="button"
+                  onClick={() => onTransformProp('flip')}
+                  data-testid="prop-flip-btn"
+                  disabled={selectedProp.locked}
+                  className={`flex w-full items-center justify-center gap-2 rounded-lg border py-1.5 text-[11px] font-bold transition-colors disabled:opacity-50 ${
+                    selectedProp.flipX
+                      ? 'border-[var(--fp-gold)] bg-amber-500/15 text-[var(--fp-gold)]'
+                      : 'border-[var(--fp-border)] bg-[var(--fp-surface-alt)] hover:border-[var(--fp-cyan)]'
+                  }`}
+                >
+                  <FlipHorizontal2 className="h-3.5 w-3.5" />
+                  <span>{selectedProp.flipX ? 'الاتجاه: معكوس (يمين ↔ يسار)' : 'عكس سريع (يمين ↔ يسار)'}</span>
+                </button>
+                <div className="space-y-1.5 rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] p-2">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="text-[var(--fp-muted)]">التفاف حر (يسار ↔ يمين)</span>
+                    <span className="font-num font-bold text-[var(--fp-gold)]" data-testid="prop-yaw-readout">
+                      {Math.round(selectedProp.yawDeg ?? 0)}°
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min="-60"
+                    max="60"
+                    step="1"
+                    disabled={selectedProp.locked}
+                    data-testid="prop-yaw-slider"
+                    value={Math.max(-60, Math.min(60, Math.round(selectedProp.yawDeg ?? 0)))}
+                    onChange={(e) => onUpdateSelectedProp({ yawDeg: Number(e.target.value) })}
+                    className="w-full accent-[#F5C451]"
+                  />
+                  <div className="flex justify-between text-[10px] text-[var(--fp-muted)]">
+                    <span>يسار</span>
+                    <button
+                      type="button"
+                      disabled={selectedProp.locked}
+                      onClick={() => onUpdateSelectedProp({ yawDeg: 0 })}
+                      className="text-[var(--fp-cyan)] hover:underline disabled:opacity-50"
+                    >
+                      مواجهة 0°
+                    </button>
+                    <span>يمين</span>
+                  </div>
+                </div>
+                <div className="space-y-1.5 rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] p-2">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="text-[var(--fp-muted)]">تدوير حر حول المحور (360°)</span>
+                    <span className="font-num font-bold text-[var(--fp-cyan)]" data-testid="prop-rotation-readout">
+                      {Math.round(selectedProp.rotation)}°
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min="-180"
+                    max="180"
+                    step="1"
+                    disabled={selectedProp.locked}
+                    data-testid="prop-rotation-slider"
+                    value={Math.max(-180, Math.min(180, Math.round(selectedProp.rotation)))}
+                    onChange={(e) => onUpdateSelectedProp({ rotation: Number(e.target.value) })}
+                    className="w-full accent-[#38BDF8]"
+                  />
+                  <p className="text-[10px] text-[var(--fp-muted)] leading-snug">
+                    يمكنك أيضًا سحب المقبض الذهبي (↻) أعلى القطعة على اللوحة للتدوير الحر، أو المربع الأزرق لتغيير الحجم.
+                  </p>
+                  <div className="grid grid-cols-3 gap-1">
+                    <button
+                      type="button"
+                      disabled={selectedProp.locked}
+                      onClick={() => onTransformProp('rotLeft')}
+                      className="rounded border border-[var(--fp-border)] py-1 text-[10px] font-semibold hover:bg-slate-500/10 disabled:opacity-50"
+                    >
+                      يسار -15°
+                    </button>
+                    <button
+                      type="button"
+                      disabled={selectedProp.locked}
+                      onClick={() => onTransformProp('resetRot')}
+                      className="rounded border border-[var(--fp-border)] py-1 text-[10px] font-semibold hover:bg-slate-500/10 disabled:opacity-50"
+                    >
+                      تصفير 0°
+                    </button>
+                    <button
+                      type="button"
+                      disabled={selectedProp.locked}
+                      onClick={() => onTransformProp('rotRight')}
+                      className="rounded border border-[var(--fp-border)] py-1 text-[10px] font-semibold hover:bg-slate-500/10 disabled:opacity-50"
+                    >
+                      يمين +15°
+                    </button>
+                  </div>
                 </div>
                 <label className="block space-y-1">
                   <div className="flex justify-between text-[11px]">
@@ -534,7 +784,7 @@ export function StudioControls({
         onToggle={toggleGroup}
       >
         <p className="text-[11px] text-[var(--fp-muted)]">
-          فعّل أداة «ضبط المنظور» من شريط الأدوات لسحب الزوايا الأربع لإسقاط Homography الحقيقي.
+          فعّل أداة «ضبط المنظور» من شريط الأدوات لسحب المقابض الثمانية (4 زوايا زرقاء + 4 أضلاع ذهبية) لإسقاط Homography الحقيقي.
         </p>
         <label className="block space-y-1">
           <div className="flex justify-between text-[11px]">

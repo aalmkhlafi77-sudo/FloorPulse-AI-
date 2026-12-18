@@ -15,6 +15,7 @@ import {
   Menu,
   X,
   AlertTriangle,
+  PlusCircle,
 } from 'lucide-react';
 import { AppPage, StorageStatus, UiPreferences } from '../../types';
 
@@ -43,6 +44,7 @@ interface AppShellProps {
   onToggleSidebar: () => void;
   storageStatus: StorageStatus;
   activeProjectName?: string;
+  onOpenNewProject?: () => void;
   children: ReactNode;
 }
 
@@ -54,6 +56,7 @@ export function AppShell({
   onToggleSidebar,
   storageStatus,
   activeProjectName,
+  onOpenNewProject,
   children,
 }: AppShellProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -221,6 +224,17 @@ export function AppShell({
                 <AlertTriangle className="h-3.5 w-3.5" />
                 <span className="hidden sm:inline">تعذر الحفظ المحلي</span>
               </span>
+            )}
+            {onOpenNewProject && (
+              <button
+                type="button"
+                onClick={onOpenNewProject}
+                data-testid="global-new-project-btn"
+                className="flex h-9 items-center gap-1.5 rounded-lg bg-[#F5C451] px-3 text-xs font-extrabold text-[#080F1D] hover:brightness-105 whitespace-nowrap shrink-0"
+              >
+                <PlusCircle className="h-3.5 w-3.5" />
+                <span>بدء جديد</span>
+              </button>
             )}
             <button
               type="button"

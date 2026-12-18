@@ -386,6 +386,22 @@ export function useFloorPulseStore() {
 
   const sendStudioRoomToCalculator = useCallback(
     async (roomName: string, previewDataUrl?: string | null) => {
+      const activeLayer =
+        studio.compareMode === 'two_models' || studio.compareMode === 'side_by_side'
+          ? (studio.activeSide === 'B' ? studio.layerB : studio.layerA)
+          : studio.layerA;
+
+      const matchedCat = catalog.find((c) => c.id === activeLayer.catalogItemId);
+      const inferredSystem =
+        matchedCat?.flooringSystem ??
+        (activeLayer.layingMode === 'mosque_rows'
+          ? 'mosque'
+          : activeLayer.layingMode === 'tiles_grid'
+            ? 'tiles'
+            : activeLayer.layingMode === 'center_rug'
+              ? 'area_rug'
+              : 'roll');
+
       const newRoom: RoomInput = {
         id: uid('room'),
         name: roomName.trim() || (studio.roomShape === 'lshape' ? 'غرفة حرف L من الاستوديو' : 'غرفة من الاستوديو'),
@@ -394,14 +410,20 @@ export function useFloorPulseStore() {
         widthM: studio.roomWidthM,
         cutLengthM: studio.roomShape === 'lshape' ? studio.cutLengthM : 0,
         cutWidthM: studio.roomShape === 'lshape' ? studio.cutWidthM : 0,
-        catalogItemId: studio.layerA.catalogItemId,
-        materialName: studio.layerA.name,
-        layingMode: studio.layerA.layingMode,
+        catalogItemId: activeLayer.catalogItemId,
+        materialName: activeLayer.name,
+        layingMode: activeLayer.layingMode,
+        flooringSystem: inferredSystem,
+        tilePattern: activeLayer.tilePattern,
+        rugShape: activeLayer.rugShape,
+        mosqueRowWidthM: activeLayer.mosqueRowWidthM,
+        pileDirectionOverride:
+          inferredSystem === 'mosque'
+            ? 'directional'
+            : matchedCat?.pileDirection,
         sourceSceneId: studio.sceneId,
         status: 'قيد الانتظار',
       };
-
-      const matchedCat = catalog.find((c) => c.id === studio.layerA.catalogItemId);
 
       if (activeProject) {
         const nextProj: ProjectRecord = {
@@ -412,12 +434,26 @@ export function useFloorPulseStore() {
           config: matchedCat
             ? {
                 ...activeProject.config,
+                flooringSystem: inferredSystem,
                 rollWidthM: matchedCat.rollWidthM,
                 rollLengthM: matchedCat.rollLengthM,
                 materialPricePerM2: matchedCat.pricePerM2,
                 patternRepeatM: matchedCat.patternRepeatM,
+                allowAutoRotate: inferredSystem !== 'mosque' && matchedCat.pileDirection === 'free',
+                ...(matchedCat.tileWidthCm ? { tileWidthCm: matchedCat.tileWidthCm } : {}),
+                ...(matchedCat.tileLengthCm ? { tileLengthCm: matchedCat.tileLengthCm } : {}),
+                ...(matchedCat.boxCoverageM2 ? { boxCoverageM2: matchedCat.boxCoverageM2 } : {}),
+                ...(matchedCat.piecesPerBox ? { piecesPerBox: matchedCat.piecesPerBox } : {}),
+                ...(activeLayer.tilePattern ? { tilePattern: activeLayer.tilePattern } : {}),
+                ...(activeLayer.mosqueRowWidthM ? { mosqueRowWidthM: activeLayer.mosqueRowWidthM } : {}),
+                ...(activeLayer.qiblaAngleDeg !== undefined ? { qiblaAngleDeg: activeLayer.qiblaAngleDeg } : {}),
               }
-            : activeProject.config,
+            : {
+                ...activeProject.config,
+                flooringSystem: inferredSystem,
+                ...(activeLayer.mosqueRowWidthM ? { mosqueRowWidthM: activeLayer.mosqueRowWidthM } : {}),
+                ...(activeLayer.qiblaAngleDeg !== undefined ? { qiblaAngleDeg: activeLayer.qiblaAngleDeg } : {}),
+              },
           updatedAt: new Date().toISOString(),
         };
         const ok = await persistProjects(

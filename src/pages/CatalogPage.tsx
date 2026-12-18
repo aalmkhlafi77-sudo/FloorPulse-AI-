@@ -1,8 +1,9 @@
 import { ChangeEvent, FormEvent, useMemo, useState } from 'react';
 import { Plus, Search, Trash2, Pencil, Sparkles, Ruler, X } from 'lucide-react';
 import { FloorPulseStore } from '../hooks/useFloorPulseStore';
-import { CatalogItem, MaterialCategory, PileDirection } from '../types';
+import { CatalogItem, FlooringSystem, MaterialCategory, PileDirection, TilePattern } from '../types';
 import { parseStrictNumber, isFiniteNonNegative, isFinitePositive } from '../engines/cutting/cuttingEngine';
+import { FLOORING_SYSTEM_LABELS, MOSQUE_ROW_WIDTHS, TILE_PATTERN_LABELS } from '../engines/flooring/flooringSystemsEngine';
 import { validateAndReadImageFile } from '../services/images/imageValidation';
 import { isAllowedImageSource } from '../services/images/imagePolicy';
 import { formatCurrency, formatNum, uid } from '../utils/format';
@@ -26,11 +27,19 @@ export function CatalogPage({ store }: CatalogPageProps) {
   const [collection, setCollection] = useState('');
   const [color, setColor] = useState('');
   const [category, setCategory] = useState<MaterialCategory>('سجاد');
+  const [flooringSystem, setFlooringSystem] = useState<FlooringSystem>('roll');
   const [price, setPrice] = useState('85');
   const [rollWidth, setRollWidth] = useState('4');
   const [rollLength, setRollLength] = useState('25');
   const [patternRepeat, setPatternRepeat] = useState('0');
   const [pileDirection, setPileDirection] = useState<PileDirection>('directional');
+  const [tileWcm, setTileWcm] = useState('50');
+  const [tileLcm, setTileLcm] = useState('50');
+  const [piecesPerBox, setPiecesPerBox] = useState('20');
+  const [boxCoverageM2, setBoxCoverageM2] = useState('5');
+  const [defaultTilePattern, setDefaultTilePattern] = useState<TilePattern>('quarter_turn');
+  const [defaultRowWidthM, setDefaultRowWidthM] = useState('1.25');
+  const [defaultFinishingRatePerM, setDefaultFinishingRatePerM] = useState('18');
   const [specs, setSpecs] = useState('');
   const [imageUrl, setImageUrl] = useState('');
 
@@ -41,11 +50,19 @@ export function CatalogPage({ store }: CatalogPageProps) {
     setCollection('');
     setColor('');
     setCategory('سجاد');
+    setFlooringSystem('roll');
     setPrice('85');
     setRollWidth('4');
     setRollLength('25');
     setPatternRepeat('0');
     setPileDirection('directional');
+    setTileWcm('50');
+    setTileLcm('50');
+    setPiecesPerBox('20');
+    setBoxCoverageM2('5');
+    setDefaultTilePattern('quarter_turn');
+    setDefaultRowWidthM('1.25');
+    setDefaultFinishingRatePerM('18');
     setSpecs('');
     setImageUrl('');
     setError(null);
@@ -93,6 +110,13 @@ export function CatalogPage({ store }: CatalogPageProps) {
     }
 
     setError(null);
+    const tw = parseStrictNumber(tileWcm) ?? 50;
+    const tl = parseStrictNumber(tileLcm) ?? 50;
+    const ppb = Math.max(1, Math.round(parseStrictNumber(piecesPerBox) ?? 20));
+    const bCov = parseStrictNumber(boxCoverageM2) ?? 5;
+    const rW = parseStrictNumber(defaultRowWidthM) ?? 1.25;
+    const fRate = parseStrictNumber(defaultFinishingRatePerM) ?? 18;
+
     const payload: CatalogItem = {
       id: editingId ?? uid('mat'),
       sku: sku.trim(),
@@ -100,11 +124,17 @@ export function CatalogPage({ store }: CatalogPageProps) {
       collection: collection.trim() || 'مجموعة خاصة',
       color: color.trim() || '-',
       category,
+      flooringSystem,
       pricePerM2: p,
       rollWidthM: rw,
       rollLengthM: rl,
       patternRepeatM: pr,
       pileDirection,
+      ...(flooringSystem === 'tiles'
+        ? { tileWidthCm: tw, tileLengthCm: tl, piecesPerBox: ppb, boxCoverageM2: bCov, defaultTilePattern }
+        : {}),
+      ...(flooringSystem === 'mosque' ? { defaultRowWidthM: rW } : {}),
+      ...(flooringSystem === 'area_rug' ? { defaultFinishingRatePerM: fRate } : {}),
       specs: specs.trim(),
       imageUrl: imageUrl || '/assets/textures/beige-loop-carpet.jpg',
       textureUrl: imageUrl || '/assets/textures/beige-loop-carpet.jpg',
@@ -129,29 +159,55 @@ export function CatalogPage({ store }: CatalogPageProps) {
     setCollection(item.collection);
     setColor(item.color);
     setCategory(item.category);
+    setFlooringSystem(item.flooringSystem ?? 'roll');
     setPrice(String(item.pricePerM2));
     setRollWidth(String(item.rollWidthM));
     setRollLength(String(item.rollLengthM));
     setPatternRepeat(String(item.patternRepeatM));
     setPileDirection(item.pileDirection);
+    setTileWcm(String(item.tileWidthCm ?? 50));
+    setTileLcm(String(item.tileLengthCm ?? 50));
+    setPiecesPerBox(String(item.piecesPerBox ?? 20));
+    setBoxCoverageM2(String(item.boxCoverageM2 ?? 5));
+    setDefaultTilePattern(item.defaultTilePattern ?? 'quarter_turn');
+    setDefaultRowWidthM(String(item.defaultRowWidthM ?? 1.25));
+    setDefaultFinishingRatePerM(String(item.defaultFinishingRatePerM ?? 18));
     setSpecs(item.specs);
     setImageUrl(item.imageUrl);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const applyToStudio = (item: CatalogItem) => {
+    const sys = item.flooringSystem ?? 'roll';
+    const nextMode =
+      sys === 'tiles'
+        ? 'tiles_grid'
+        : sys === 'mosque'
+          ? 'mosque_rows'
+          : sys === 'area_rug'
+            ? 'center_rug'
+            : 'wall_to_wall';
+
     updateStudio(
-      (prev) => ({
-        ...prev,
-        layerA: {
-          ...prev.layerA,
-          catalogItemId: item.id,
-          textureUrl: item.textureUrl || item.imageUrl,
-          name: item.name,
-          tileSizeM: item.patternRepeatM > 0 ? item.patternRepeatM : 1.2,
-          layingMode: prev.layerA.layingMode === 'blank' ? 'wall_to_wall' : prev.layerA.layingMode,
-        },
-      }),
+      (prev) => {
+        const targetKey =
+          (prev.compareMode === 'two_models' || prev.compareMode === 'side_by_side') && prev.activeSide === 'B'
+            ? 'layerB'
+            : 'layerA';
+        return {
+          ...prev,
+          [targetKey]: {
+            ...prev[targetKey],
+            catalogItemId: item.id,
+            textureUrl: item.textureUrl || item.imageUrl,
+            name: item.name,
+            tileSizeM: item.patternRepeatM > 0 ? item.patternRepeatM : 1.2,
+            layingMode: prev[targetKey].layingMode === 'blank' ? nextMode : prev[targetKey].layingMode,
+            ...(item.defaultTilePattern ? { tilePattern: item.defaultTilePattern } : {}),
+            ...(item.defaultRowWidthM ? { mosqueRowWidthM: item.defaultRowWidthM } : {}),
+          },
+        };
+      },
       true,
     );
     pushToast('success', `تم تطبيق "${item.name}" في الاستوديو.`);
@@ -163,11 +219,19 @@ export function CatalogPage({ store }: CatalogPageProps) {
       ...p,
       config: {
         ...p.config,
+        flooringSystem: item.flooringSystem ?? p.config.flooringSystem ?? 'roll',
         rollWidthM: item.rollWidthM,
         rollLengthM: item.rollLengthM,
         patternRepeatM: item.patternRepeatM,
         materialPricePerM2: item.pricePerM2,
         allowAutoRotate: item.pileDirection === 'free',
+        ...(item.tileWidthCm ? { tileWidthCm: item.tileWidthCm } : {}),
+        ...(item.tileLengthCm ? { tileLengthCm: item.tileLengthCm } : {}),
+        ...(item.piecesPerBox ? { piecesPerBox: item.piecesPerBox } : {}),
+        ...(item.boxCoverageM2 ? { boxCoverageM2: item.boxCoverageM2 } : {}),
+        ...(item.defaultTilePattern ? { tilePattern: item.defaultTilePattern } : {}),
+        ...(item.defaultRowWidthM ? { mosqueRowWidthM: item.defaultRowWidthM } : {}),
+        ...(item.defaultFinishingRatePerM !== undefined ? { rugFinishingRatePerM: item.defaultFinishingRatePerM } : {}),
       },
     }));
     pushToast('success', `تم تطبيق مواصفات "${item.name}" في الحاسبة.`);
@@ -215,7 +279,7 @@ export function CatalogPage({ store }: CatalogPageProps) {
             </label>
             <label className="space-y-1">
               <span className="text-[11px] font-semibold text-[var(--fp-muted)]">رمز الصنف (SKU)</span>
-              <input value={sku} onChange={(e) => setSku(e.target.value)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num" placeholder="FP-101" />
+              <input lang="en-US" dir="ltr" value={sku} onChange={(e) => setSku(e.target.value)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num" placeholder="FP-101" />
             </label>
             <label className="space-y-1">
               <span className="text-[11px] font-semibold text-[var(--fp-muted)]">المجموعة</span>
@@ -232,20 +296,16 @@ export function CatalogPage({ store }: CatalogPageProps) {
               </select>
             </label>
             <label className="space-y-1">
+              <span className="text-[11px] font-semibold text-[var(--fp-muted)]">نظام الأرضية</span>
+              <select value={flooringSystem} onChange={(e) => setFlooringSystem(e.target.value as FlooringSystem)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs">
+                {(Object.keys(FLOORING_SYSTEM_LABELS) as FlooringSystem[]).map((sys) => (
+                  <option key={sys} value={sys}>{FLOORING_SYSTEM_LABELS[sys]}</option>
+                ))}
+              </select>
+            </label>
+            <label className="space-y-1">
               <span className="text-[11px] font-semibold text-[var(--fp-muted)]">السعر (SAR/m²)</span>
-              <input type="number" step="0.5" value={price} onChange={(e) => setPrice(e.target.value)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num" />
-            </label>
-            <label className="space-y-1">
-              <span className="text-[11px] font-semibold text-[var(--fp-muted)]">عرض الرول (m)</span>
-              <input type="number" step="0.1" value={rollWidth} onChange={(e) => setRollWidth(e.target.value)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num" />
-            </label>
-            <label className="space-y-1">
-              <span className="text-[11px] font-semibold text-[var(--fp-muted)]">طول الرول (m)</span>
-              <input type="number" step="0.5" value={rollLength} onChange={(e) => setRollLength(e.target.value)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num" />
-            </label>
-            <label className="space-y-1">
-              <span className="text-[11px] font-semibold text-[var(--fp-muted)]">تكرار النقشة (m)</span>
-              <input type="number" step="0.05" value={patternRepeat} onChange={(e) => setPatternRepeat(e.target.value)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num" />
+              <input type="number" lang="en-US" dir="ltr" inputMode="decimal" step="0.5" value={price} onChange={(e) => setPrice(e.target.value)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num" />
             </label>
             <label className="space-y-1">
               <span className="text-[11px] font-semibold text-[var(--fp-muted)]">اتجاه الوبرة</span>
@@ -255,11 +315,72 @@ export function CatalogPage({ store }: CatalogPageProps) {
                 <option value="free">حر (يسمح بالتدوير)</option>
               </select>
             </label>
-            <label className="space-y-1 md:col-span-2">
-              <span className="text-[11px] font-semibold text-[var(--fp-muted)]">صورة الخامة (تُحفظ محلياً في IndexedDB)</span>
+            <label className="space-y-1">
+              <span className="text-[11px] font-semibold text-[var(--fp-muted)]">عرض الرول (m)</span>
+              <input type="number" lang="en-US" dir="ltr" inputMode="decimal" step="0.1" value={rollWidth} onChange={(e) => setRollWidth(e.target.value)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num" />
+            </label>
+            <label className="space-y-1">
+              <span className="text-[11px] font-semibold text-[var(--fp-muted)]">طول الرول (m)</span>
+              <input type="number" lang="en-US" dir="ltr" inputMode="decimal" step="0.5" value={rollLength} onChange={(e) => setRollLength(e.target.value)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num" />
+            </label>
+            <label className="space-y-1">
+              <span className="text-[11px] font-semibold text-[var(--fp-muted)]">تكرار النقشة (m)</span>
+              <input type="number" lang="en-US" dir="ltr" inputMode="decimal" step="0.05" value={patternRepeat} onChange={(e) => setPatternRepeat(e.target.value)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num" />
+            </label>
+            <label className="space-y-1">
+              <span className="text-[11px] font-semibold text-[var(--fp-muted)]">صورة الخامة (IndexedDB)</span>
               <input type="file" accept="image/png,image/jpeg,image/webp" onChange={handleImageUpload} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-1.5 text-xs" />
             </label>
           </div>
+
+          {flooringSystem === 'tiles' && (
+            <div className="grid grid-cols-2 gap-3 rounded-xl border border-[var(--fp-border)] bg-[var(--fp-surface-alt)] p-3 md:grid-cols-5">
+              <label className="space-y-1">
+                <span className="text-[11px] font-semibold text-[var(--fp-muted)]">عرض البلاطة (cm)</span>
+                <input type="number" lang="en-US" dir="ltr" inputMode="decimal" value={tileWcm} onChange={(e) => setTileWcm(e.target.value)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2 py-1.5 text-xs font-num" />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[11px] font-semibold text-[var(--fp-muted)]">طول البلاطة (cm)</span>
+                <input type="number" lang="en-US" dir="ltr" inputMode="decimal" value={tileLcm} onChange={(e) => setTileLcm(e.target.value)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2 py-1.5 text-xs font-num" />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[11px] font-semibold text-[var(--fp-muted)]">قطع بالصندوق</span>
+                <input type="number" lang="en-US" dir="ltr" inputMode="numeric" value={piecesPerBox} onChange={(e) => setPiecesPerBox(e.target.value)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2 py-1.5 text-xs font-num" />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[11px] font-semibold text-[var(--fp-muted)]">تغطية الكرتون (m²)</span>
+                <input type="number" lang="en-US" dir="ltr" inputMode="decimal" step="0.1" value={boxCoverageM2} onChange={(e) => setBoxCoverageM2(e.target.value)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2 py-1.5 text-xs font-num" />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[11px] font-semibold text-[var(--fp-muted)]">النمط الافتراضي</span>
+                <select value={defaultTilePattern} onChange={(e) => setDefaultTilePattern(e.target.value as TilePattern)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2 py-1.5 text-xs">
+                  {(Object.keys(TILE_PATTERN_LABELS) as TilePattern[]).map((p) => (
+                    <option key={p} value={p}>{TILE_PATTERN_LABELS[p]}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          )}
+
+          {flooringSystem === 'mosque' && (
+            <div className="grid grid-cols-2 gap-3 rounded-xl border border-[var(--fp-border)] bg-[var(--fp-surface-alt)] p-3 md:grid-cols-4">
+              <label className="space-y-1">
+                <span className="text-[11px] font-semibold text-[var(--fp-muted)]">عرض الصف الافتراضي</span>
+                <select value={defaultRowWidthM} onChange={(e) => setDefaultRowWidthM(e.target.value)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2 py-1.5 text-xs font-num">
+                  {MOSQUE_ROW_WIDTHS.map((w) => <option key={w} value={String(w)}>{w.toFixed(2)} m</option>)}
+                </select>
+              </label>
+            </div>
+          )}
+
+          {flooringSystem === 'area_rug' && (
+            <div className="grid grid-cols-2 gap-3 rounded-xl border border-[var(--fp-border)] bg-[var(--fp-surface-alt)] p-3 md:grid-cols-4">
+              <label className="space-y-1">
+                <span className="text-[11px] font-semibold text-[var(--fp-muted)]">سعر التشطيب (SAR/m)</span>
+                <input type="number" lang="en-US" dir="ltr" inputMode="decimal" value={defaultFinishingRatePerM} onChange={(e) => setDefaultFinishingRatePerM(e.target.value)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2 py-1.5 text-xs font-num" />
+              </label>
+            </div>
+          )}
 
           <input
             value={specs}

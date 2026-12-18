@@ -29,7 +29,17 @@ import {
 import { SCENE_CANVAS_HEIGHT, SCENE_CANVAS_WIDTH, SEED_FURNITURE } from '../data/seed';
 import { FloorPulseStore } from '../hooks/useFloorPulseStore';
 import { renderStudioCanvas, RenderResources } from '../engines/visualization/floorRenderer';
-import { isPointInPolygon, screenToScene, ViewportTransform } from '../engines/visualization/homography';
+import {
+  applyPerspectiveHandleDrag,
+  getPropHandlePositions,
+  hitTestPerspectiveHandle,
+  isPointInPolygon,
+  isPointInRotatedProp,
+  normalizeAngleDeg,
+  PerspectiveQuad,
+  screenToScene,
+  ViewportTransform,
+} from '../engines/visualization/homography';
 import { roomNetArea } from '../engines/cutting/cuttingEngine';
 import { validateAndReadImageFile } from '../services/images/imageValidation';
 import { isAllowedImageSource } from '../services/images/imagePolicy';
@@ -97,8 +107,10 @@ export function StudioPage({ store }: StudioPageProps) {
     | { kind: 'split' }
     | { kind: 'pan'; startX: number; startY: number; origPanX: number; origPanY: number }
     | { kind: 'poly'; index: number }
-    | { kind: 'quad'; index: number }
+    | { kind: 'quad'; index: number; startX: number; startY: number; startQuad: PerspectiveQuad }
     | { kind: 'prop'; id: string; dx: number; dy: number }
+    | { kind: 'propRotate'; id: string; cx: number; cy: number; startAngle: number; origRotation: number }
+    | { kind: 'propScale'; id: string; cx: number; cy: number; startDist: number; origScale: number }
   >(null);
 
   const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
@@ -308,21 +320,61 @@ export function StudioPage({ store }: StudioPageProps) {
     }
 
     if (activeTool === 'perspective') {
-      const hitRadius = 24 / Math.max(0.5, zoom);
-      const hit = studio.perspectiveQuad.findIndex((p) => Math.hypot(p.x - scenePt.x, p.y - scenePt.y) <= hitRadius);
+      const hitRadius = 26 / Math.max(0.5, zoom);
+      const hit = hitTestPerspectiveHandle(studio.perspectiveQuad, scenePt, hitRadius, {
+        sceneW: SCENE_CANVAS_WIDTH,
+        sceneH: SCENE_CANVAS_HEIGHT,
+        margin: 16,
+      });
       if (hit !== -1) {
-        dragStateRef.current = { kind: 'quad', index: hit };
+        const startQuad: PerspectiveQuad = [
+          { ...studio.perspectiveQuad[0] },
+          { ...studio.perspectiveQuad[1] },
+          { ...studio.perspectiveQuad[2] },
+          { ...studio.perspectiveQuad[3] },
+        ];
+        dragStateRef.current = { kind: 'quad', index: hit, startX: scenePt.x, startY: scenePt.y, startQuad };
       }
       return;
     }
 
     if (activeTool === 'prop') {
+      const hitRadius = 22 / Math.max(0.5, zoom);
+      // 1) Check rotate & scale handles of the currently selected unlocked prop first
+      if (studio.selectedPropId) {
+        const sel = studio.props.find((p) => p.id === studio.selectedPropId);
+        if (sel && !sel.locked) {
+          const handles = getPropHandlePositions(sel, zoom);
+          if (Math.hypot(scenePt.x - handles.rotate.x, scenePt.y - handles.rotate.y) <= hitRadius) {
+            const startAngle = (Math.atan2(scenePt.y - handles.center.y, scenePt.x - handles.center.x) * 180) / Math.PI;
+            dragStateRef.current = {
+              kind: 'propRotate',
+              id: sel.id,
+              cx: handles.center.x,
+              cy: handles.center.y,
+              startAngle,
+              origRotation: sel.rotation,
+            };
+            return;
+          }
+          if (Math.hypot(scenePt.x - handles.scale.x, scenePt.y - handles.scale.y) <= hitRadius) {
+            const startDist = Math.max(20, Math.hypot(scenePt.x - handles.center.x, scenePt.y - handles.center.y));
+            dragStateRef.current = {
+              kind: 'propScale',
+              id: sel.id,
+              cx: handles.center.x,
+              cy: handles.center.y,
+              startDist,
+              origScale: sel.scale,
+            };
+            return;
+          }
+        }
+      }
+
+      // 2) Exact OBB hit-testing so rotated props select accurately
       const sorted = [...studio.props].sort((a, b) => b.zIndex - a.zIndex);
-      const found = sorted.find((p) => {
-        const dw = p.width * p.scale;
-        const dh = p.height * p.scale;
-        return scenePt.x >= p.x && scenePt.x <= p.x + dw && scenePt.y >= p.y && scenePt.y <= p.y + dh;
-      });
+      const found = sorted.find((p) => isPointInRotatedProp(p, scenePt, 6));
       if (found) {
         updateStudio((prev) => ({ ...prev, selectedPropId: found.id }));
         if (!found.locked) {
@@ -364,7 +416,11 @@ export function StudioPage({ store }: StudioPageProps) {
         const hit = studio.floorPoly.findIndex((p) => Math.hypot(p.x - scenePt.x, p.y - scenePt.y) <= 22 / Math.max(0.5, zoom));
         setHoveredHandle(hit !== -1 ? { type: 'poly', index: hit } : null);
       } else if (activeTool === 'perspective') {
-        const hit = studio.perspectiveQuad.findIndex((p) => Math.hypot(p.x - scenePt.x, p.y - scenePt.y) <= 24 / Math.max(0.5, zoom));
+        const hit = hitTestPerspectiveHandle(studio.perspectiveQuad, scenePt, 26 / Math.max(0.5, zoom), {
+          sceneW: SCENE_CANVAS_WIDTH,
+          sceneH: SCENE_CANVAS_HEIGHT,
+          margin: 16,
+        });
         setHoveredHandle(hit !== -1 ? { type: 'quad', index: hit } : null);
       } else if (hoveredHandle) {
         setHoveredHandle(null);
@@ -388,13 +444,15 @@ export function StudioPage({ store }: StudioPageProps) {
         return { ...prev, floorPoly: nextPoly };
       });
     } else if (drag.kind === 'quad') {
-      const clampedX = Math.max(-220, Math.min(SCENE_CANVAS_WIDTH + 220, scenePt.x));
-      const clampedY = Math.max(80, Math.min(SCENE_CANVAS_HEIGHT + 120, scenePt.y));
-      updateStudio((prev) => {
-        const nextQuad = [...prev.perspectiveQuad] as StudioStateQuad;
-        nextQuad[drag.index] = { x: Math.round(clampedX), y: Math.round(clampedY) };
-        return { ...prev, perspectiveQuad: nextQuad };
+      const dx = scenePt.x - drag.startX;
+      const dy = scenePt.y - drag.startY;
+      const nextQuad = applyPerspectiveHandleDrag(drag.startQuad, drag.index, dx, dy, {
+        minX: -220,
+        maxX: SCENE_CANVAS_WIDTH + 220,
+        minY: 80,
+        maxY: SCENE_CANVAS_HEIGHT + 120,
       });
+      updateStudio((prev) => ({ ...prev, perspectiveQuad: nextQuad }));
     } else if (drag.kind === 'prop') {
       updateStudio((prev) => ({
         ...prev,
@@ -402,15 +460,25 @@ export function StudioPage({ store }: StudioPageProps) {
           p.id === drag.id ? { ...p, x: Math.round(scenePt.x - drag.dx), y: Math.round(scenePt.y - drag.dy) } : p,
         ),
       }));
+    } else if (drag.kind === 'propRotate') {
+      const currAngle = (Math.atan2(scenePt.y - drag.cy, scenePt.x - drag.cx) * 180) / Math.PI;
+      let nextRot = normalizeAngleDeg(drag.origRotation + (currAngle - drag.startAngle));
+      if (e.shiftKey) {
+        nextRot = normalizeAngleDeg(Math.round(nextRot / 15) * 15);
+      }
+      updateStudio((prev) => ({
+        ...prev,
+        props: prev.props.map((p) => (p.id === drag.id ? { ...p, rotation: nextRot } : p)),
+      }));
+    } else if (drag.kind === 'propScale') {
+      const currDist = Math.max(12, Math.hypot(scenePt.x - drag.cx, scenePt.y - drag.cy));
+      const nextScale = Math.max(0.25, Math.min(3.5, Number(((currDist / drag.startDist) * drag.origScale).toFixed(2))));
+      updateStudio((prev) => ({
+        ...prev,
+        props: prev.props.map((p) => (p.id === drag.id ? { ...p, scale: nextScale } : p)),
+      }));
     }
   };
-
-  type StudioStateQuad = [
-    { x: number; y: number },
-    { x: number; y: number },
-    { x: number; y: number },
-    { x: number; y: number },
-  ];
 
   const handlePointerUp = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     activePointersRef.current.delete(e.pointerId);
@@ -419,7 +487,7 @@ export function StudioPage({ store }: StudioPageProps) {
     if (dragStateRef.current) {
       const kind = dragStateRef.current.kind;
       dragStateRef.current = null;
-      if (kind === 'poly' || kind === 'quad' || kind === 'prop') {
+      if (kind === 'poly' || kind === 'quad' || kind === 'prop' || kind === 'propRotate' || kind === 'propScale') {
         commitHistorySnapshot(studioRef.current);
       }
     }
@@ -603,7 +671,7 @@ export function StudioPage({ store }: StudioPageProps) {
   };
 
   const handleTransformProp = (
-    action: 'flip' | 'front' | 'back' | 'duplicate' | 'lock' | 'delete' | 'scaleUp' | 'scaleDown' | 'rotLeft' | 'rotRight',
+    action: 'flip' | 'front' | 'back' | 'duplicate' | 'lock' | 'delete' | 'scaleUp' | 'scaleDown' | 'rotLeft' | 'rotRight' | 'resetRot',
   ) => {
     if (!studio.selectedPropId) return;
     updateStudio((prev) => {
@@ -638,8 +706,9 @@ export function StudioPage({ store }: StudioPageProps) {
           if (action === 'back') return { ...p, zIndex: minZ - 1 };
           if (action === 'scaleUp') return { ...p, scale: Math.min(3, Number((p.scale + 0.12).toFixed(2))) };
           if (action === 'scaleDown') return { ...p, scale: Math.max(0.25, Number((p.scale - 0.12).toFixed(2))) };
-          if (action === 'rotRight') return { ...p, rotation: p.rotation + 10 };
-          if (action === 'rotLeft') return { ...p, rotation: p.rotation - 10 };
+          if (action === 'rotRight') return { ...p, rotation: normalizeAngleDeg(p.rotation + 15) };
+          if (action === 'rotLeft') return { ...p, rotation: normalizeAngleDeg(p.rotation - 15) };
+          if (action === 'resetRot') return { ...p, rotation: 0 };
           return p;
         }),
       };
@@ -808,6 +877,44 @@ export function StudioPage({ store }: StudioPageProps) {
               >
                 <Redo2 className="h-3.5 w-3.5" />
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!activeScene) return;
+                  updateStudio(
+                    (prev) => ({
+                      ...prev,
+                      props: [],
+                      selectedPropId: null,
+                      maskUrl: null,
+                      roomShape: 'rect',
+                      roomLengthM: activeScene.defaultLengthM,
+                      roomWidthM: activeScene.defaultWidthM,
+                      cutLengthM: 0,
+                      cutWidthM: 0,
+                      floorPoly: activeScene.floorPoly.map((p) => ({ ...p })),
+                      perspectiveQuad: [
+                        { ...activeScene.perspectiveQuad[0] },
+                        { ...activeScene.perspectiveQuad[1] },
+                        { ...activeScene.perspectiveQuad[2] },
+                        { ...activeScene.perspectiveQuad[3] },
+                      ],
+                      layerA: { ...prev.layerA, offsetX: 0, offsetY: 0, rotationDeg: 0, skewX: 0, qiblaAngleDeg: 0 },
+                      layerB: { ...prev.layerB, offsetX: 0, offsetY: 0, rotationDeg: 0, skewX: 0, qiblaAngleDeg: 0 },
+                    }),
+                    true,
+                  );
+                  setZoom(1);
+                  setPan({ x: 0, y: 0 });
+                  pushToast('info', 'تمت إعادة ضبط الاستوديو لبدء تصميم جديد (يمكنك التراجع عبر Ctrl+Z).');
+                }}
+                data-testid="studio-reset-btn"
+                className="flex h-8 items-center gap-1 rounded-lg border border-[var(--fp-border)] px-2 text-xs font-semibold text-[var(--fp-muted)] hover:border-[var(--fp-gold)] hover:text-[var(--fp-gold)] whitespace-nowrap"
+                title="البدء من جديد (تصفير المشهد الحالي)"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span className="hidden md:inline">بدء جديد</span>
+              </button>
               {!isFullscreen && (
                 <button
                   type="button"
@@ -909,7 +1016,7 @@ export function StudioPage({ store }: StudioPageProps) {
                   : `بعد · ${studio.layerA.name}`}
               </div>
             )}
-            <div className="pointer-events-none absolute bottom-2.5 left-2.5 z-10 rounded-md bg-[#080F1D]/80 px-2.5 py-1 text-[11px] font-semibold text-slate-100 backdrop-blur-sm font-num">
+            <div className="pointer-events-none absolute top-11 left-2.5 z-10 rounded-md bg-[#080F1D]/80 px-2.5 py-1 text-[11px] font-semibold text-slate-100 backdrop-blur-sm font-num">
               {formatArea(currentNetArea)}
             </div>
           </div>

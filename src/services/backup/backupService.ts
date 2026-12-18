@@ -1,8 +1,10 @@
 import {
+  AreaRugShape,
   BackupEnvelope,
   BlendModeOption,
   CatalogItem,
   CompareMode,
+  FlooringSystem,
   LayingMode,
   MaterialLayerConfig,
   PieceStatus,
@@ -12,12 +14,20 @@ import {
   RoomInput,
   RoomScene,
   RoomShape,
+  RugFinishingType,
   ScheduleRecord,
   StudioProp,
   StudioState,
+  TilePattern,
 } from '../../types';
 import { createInitialStudioState } from '../../data/seed';
-import { isFiniteNonNegative, isFinitePositive, validateRoomInput } from '../../engines/cutting/cuttingEngine';
+import {
+  CUTTING_LIMITS,
+  isFiniteNonNegative,
+  isFinitePositive,
+  validateRollConfig,
+  validateRoomInput,
+} from '../../engines/cutting/cuttingEngine';
 import { idbSetBatch, STORAGE_KEYS } from '../storage/indexedDb';
 import {
   estimateUtf8Bytes,
@@ -38,7 +48,11 @@ const VALID_PIECE_STATUSES: PieceStatus[] = [
 ];
 
 const VALID_PILE_DIRECTIONS: PileDirection[] = ['directional', 'bidirectional', 'free'];
-const VALID_LAYING_MODES: LayingMode[] = ['wall_to_wall', 'center_rug', 'mosque_rows', 'blank'];
+const VALID_LAYING_MODES: LayingMode[] = ['wall_to_wall', 'center_rug', 'mosque_rows', 'tiles_grid', 'blank'];
+const VALID_FLOORING_SYSTEMS: FlooringSystem[] = ['roll', 'mosque', 'tiles', 'area_rug'];
+const VALID_TILE_PATTERNS: TilePattern[] = ['monolithic', 'quarter_turn', 'ashlar', 'brick', 'herringbone'];
+const VALID_RUG_SHAPES: AreaRugShape[] = ['rect', 'round', 'oval'];
+const VALID_RUG_FINISHINGS: RugFinishingType[] = ['none', 'overlock', 'binding', 'fringe'];
 const VALID_COMPARE_MODES: CompareMode[] = ['before_after', 'two_models', 'side_by_side', 'single'];
 const VALID_BLEND_MODES: BlendModeOption[] = ['multiply', 'soft-light', 'source-over'];
 const VALID_ROOM_SHAPES: RoomShape[] = ['rect', 'lshape'];
@@ -108,7 +122,7 @@ function validateMaterialLayerObj(raw: unknown): MaterialLayerConfig | null {
   if (!VALID_LAYING_MODES.includes(raw.layingMode as LayingMode)) return null;
   if (!isFiniteNumber(raw.rugMarginRatio) || raw.rugMarginRatio < 0 || raw.rugMarginRatio > 0.45) return null;
 
-  return {
+  const layer: MaterialLayerConfig = {
     catalogItemId,
     textureUrl: raw.textureUrl,
     name: raw.name,
@@ -124,6 +138,14 @@ function validateMaterialLayerObj(raw: unknown): MaterialLayerConfig | null {
     layingMode: raw.layingMode as LayingMode,
     rugMarginRatio: raw.rugMarginRatio,
   };
+  if (isFinitePositive(raw.tileWidthM)) layer.tileWidthM = raw.tileWidthM;
+  if (VALID_TILE_PATTERNS.includes(raw.tilePattern as TilePattern)) layer.tilePattern = raw.tilePattern as TilePattern;
+  if (isFinitePositive(raw.mosqueRowWidthM)) layer.mosqueRowWidthM = raw.mosqueRowWidthM;
+  if (isFiniteNumber(raw.qiblaAngleDeg) && Math.abs(raw.qiblaAngleDeg) <= 90) layer.qiblaAngleDeg = raw.qiblaAngleDeg;
+  if (isFinitePositive(raw.rugLengthM)) layer.rugLengthM = raw.rugLengthM;
+  if (isFinitePositive(raw.rugWidthM)) layer.rugWidthM = raw.rugWidthM;
+  if (VALID_RUG_SHAPES.includes(raw.rugShape as AreaRugShape)) layer.rugShape = raw.rugShape as AreaRugShape;
+  return layer;
 }
 
 function validateStudioPropObj(raw: unknown): StudioProp | null {
@@ -141,7 +163,7 @@ function validateStudioPropObj(raw: unknown): StudioProp | null {
   if (!isFiniteNumber(raw.opacity) || raw.opacity < 0 || raw.opacity > 1) return null;
   if (!isFiniteNumber(raw.shadow) || raw.shadow < 0 || raw.shadow > 1) return null;
 
-  return {
+  const prop: StudioProp = {
     id: raw.id,
     assetId: raw.assetId,
     name: raw.name,
@@ -158,6 +180,10 @@ function validateStudioPropObj(raw: unknown): StudioProp | null {
     shadow: raw.shadow,
     locked: raw.locked,
   };
+  if (isFiniteNumber(raw.yawDeg) && raw.yawDeg >= -75 && raw.yawDeg <= 75) {
+    prop.yawDeg = raw.yawDeg;
+  }
+  return prop;
 }
 
 /**
@@ -303,6 +329,13 @@ export function validateRoomObj(raw: unknown): RoomInput | null {
   if (layingMode !== undefined) room.layingMode = layingMode;
   if (pileDirectionOverride !== undefined) room.pileDirectionOverride = pileDirectionOverride;
   if (sourceSceneId !== undefined) room.sourceSceneId = sourceSceneId;
+  if (VALID_FLOORING_SYSTEMS.includes(raw.flooringSystem as FlooringSystem)) room.flooringSystem = raw.flooringSystem as FlooringSystem;
+  if (VALID_TILE_PATTERNS.includes(raw.tilePattern as TilePattern)) room.tilePattern = raw.tilePattern as TilePattern;
+  if (VALID_RUG_SHAPES.includes(raw.rugShape as AreaRugShape)) room.rugShape = raw.rugShape as AreaRugShape;
+  if (isFinitePositive(raw.quantity) && raw.quantity <= 10000) room.quantity = Math.round(raw.quantity);
+  if (isFiniteNonNegative(raw.columnCount) && raw.columnCount <= 500) room.columnCount = Math.round(raw.columnCount);
+  if (isFiniteNonNegative(raw.columnAreaM2) && raw.columnAreaM2 <= 100) room.columnAreaM2 = raw.columnAreaM2;
+  if (isFinitePositive(raw.mosqueRowWidthM) && raw.mosqueRowWidthM >= 0.9 && raw.mosqueRowWidthM <= 3) room.mosqueRowWidthM = raw.mosqueRowWidthM;
 
   return room;
 }
@@ -317,7 +350,13 @@ export function validateCatalogObj(raw: unknown): CatalogItem | null {
     typeof raw.rollWidthM === 'number' ? raw.rollWidthM : typeof raw.rollWidth === 'number' ? raw.rollWidth : NaN;
   const rollLengthM = typeof raw.rollLengthM === 'number' ? raw.rollLengthM : 25;
 
-  if (!id || !name || !isFiniteNonNegative(pricePerM2) || !isFinitePositive(rollWidthM) || !isFinitePositive(rollLengthM)) {
+  const patternRepeatM = raw.patternRepeatM === undefined ? 0 : Number(raw.patternRepeatM);
+  if (
+    !id ||
+    !name ||
+    !isFiniteNonNegative(pricePerM2) ||
+    !validateRollConfig({ rollWidthM, rollLengthM, patternRepeatM, cuttingAllowanceM: 0 }).ok
+  ) {
     return null;
   }
 
@@ -351,7 +390,7 @@ export function validateCatalogObj(raw: unknown): CatalogItem | null {
           ? 'موكيت'
           : 'سجاد';
 
-  return {
+  const item: CatalogItem = {
     id,
     sku: isSafeString(raw.sku, 80) ? raw.sku : '',
     name,
@@ -361,7 +400,7 @@ export function validateCatalogObj(raw: unknown): CatalogItem | null {
     pricePerM2,
     rollWidthM,
     rollLengthM,
-    patternRepeatM: isFiniteNonNegative(raw.patternRepeatM) ? raw.patternRepeatM : 0,
+    patternRepeatM,
     pileDirection: (raw.pileDirection as PileDirection | undefined) ?? 'directional',
     specs: isSafeString(raw.specs, 600) ? raw.specs : '',
     imageUrl,
@@ -369,6 +408,15 @@ export function validateCatalogObj(raw: unknown): CatalogItem | null {
     isSeed: typeof raw.isSeed === 'boolean' ? raw.isSeed : undefined,
     createdAt: isSafeString(raw.createdAt, 60) ? raw.createdAt : new Date().toISOString(),
   };
+  if (VALID_FLOORING_SYSTEMS.includes(raw.flooringSystem as FlooringSystem)) item.flooringSystem = raw.flooringSystem as FlooringSystem;
+  if (isFinitePositive(raw.tileWidthCm)) item.tileWidthCm = raw.tileWidthCm;
+  if (isFinitePositive(raw.tileLengthCm)) item.tileLengthCm = raw.tileLengthCm;
+  if (isFinitePositive(raw.boxCoverageM2)) item.boxCoverageM2 = raw.boxCoverageM2;
+  if (isFinitePositive(raw.piecesPerBox)) item.piecesPerBox = Math.round(raw.piecesPerBox);
+  if (VALID_TILE_PATTERNS.includes(raw.defaultTilePattern as TilePattern)) item.defaultTilePattern = raw.defaultTilePattern as TilePattern;
+  if (isFinitePositive(raw.defaultRowWidthM)) item.defaultRowWidthM = raw.defaultRowWidthM;
+  if (isFiniteNonNegative(raw.defaultFinishingRatePerM)) item.defaultFinishingRatePerM = raw.defaultFinishingRatePerM;
+  return item;
 }
 
 export function validateScheduleObj(raw: unknown): ScheduleRecord | null {
@@ -419,6 +467,8 @@ export function validateProjectObj(raw: unknown): ProjectRecord | null {
   const cfg = raw.config;
   const rollWidthM = Number(cfg.rollWidthM);
   const rollLengthM = Number(cfg.rollLengthM);
+  const patternRepeatM = cfg.patternRepeatM === undefined ? 0 : Number(cfg.patternRepeatM);
+  const cuttingAllowanceM = cfg.cuttingAllowanceM === undefined ? 0 : Number(cfg.cuttingAllowanceM);
   const materialPricePerM2 = Number(cfg.materialPricePerM2);
   const underlayPricePerM2 = Number(cfg.underlayPricePerM2);
   const installPricePerM2 = Number(cfg.installPricePerM2);
@@ -427,8 +477,8 @@ export function validateProjectObj(raw: unknown): ProjectRecord | null {
   const vatRatePct = Number(cfg.vatRatePct);
 
   if (
-    !isFinitePositive(rollWidthM) ||
-    !isFinitePositive(rollLengthM) ||
+    !validateRollConfig({ rollWidthM, rollLengthM, patternRepeatM, cuttingAllowanceM }).ok ||
+    raw.rooms.length > CUTTING_LIMITS.MAX_ROOMS_PER_PROJECT ||
     !isFiniteNonNegative(materialPricePerM2) ||
     !isFiniteNonNegative(underlayPricePerM2) ||
     !isFiniteNonNegative(installPricePerM2) ||
@@ -437,6 +487,10 @@ export function validateProjectObj(raw: unknown): ProjectRecord | null {
     !isFiniteNonNegative(vatRatePct) ||
     vatRatePct > 100
   ) {
+    return null;
+  }
+
+  if (cfg.allowSeams !== undefined && typeof cfg.allowSeams !== 'boolean') {
     return null;
   }
 
@@ -477,18 +531,37 @@ export function validateProjectObj(raw: unknown): ProjectRecord | null {
         ? raw.status
         : 'مسودة',
     notes: isSafeString(raw.notes, 2000) ? raw.notes : '',
+    quoteNumber: isSafeString(raw.quoteNumber, 60) ? raw.quoteNumber : undefined,
+    validityDays: isFinitePositive(raw.validityDays) && raw.validityDays <= 365 ? Math.round(raw.validityDays) : undefined,
+    paymentTerms: isSafeString(raw.paymentTerms, 300) ? raw.paymentTerms : undefined,
     config: {
       rollWidthM,
       rollLengthM,
       allowAutoRotate: Boolean(cfg.allowAutoRotate),
-      patternRepeatM: isFiniteNonNegative(cfg.patternRepeatM) ? cfg.patternRepeatM : 0,
-      cuttingAllowanceM: isFiniteNonNegative(cfg.cuttingAllowanceM) ? cfg.cuttingAllowanceM : 0,
+      ...(typeof cfg.allowSeams === 'boolean' ? { allowSeams: cfg.allowSeams } : {}),
+      patternRepeatM,
+      cuttingAllowanceM,
       materialPricePerM2,
       underlayPricePerM2,
       installPricePerM2,
       transportCost,
       discountAmount,
       vatRatePct,
+      ...(VALID_FLOORING_SYSTEMS.includes(cfg.flooringSystem as FlooringSystem) ? { flooringSystem: cfg.flooringSystem as FlooringSystem } : {}),
+      ...(isFinitePositive(cfg.tileWidthCm) ? { tileWidthCm: cfg.tileWidthCm } : {}),
+      ...(isFinitePositive(cfg.tileLengthCm) ? { tileLengthCm: cfg.tileLengthCm } : {}),
+      ...(isFinitePositive(cfg.boxCoverageM2) ? { boxCoverageM2: cfg.boxCoverageM2 } : {}),
+      ...(isFinitePositive(cfg.piecesPerBox) ? { piecesPerBox: Math.round(cfg.piecesPerBox) } : {}),
+      ...(VALID_TILE_PATTERNS.includes(cfg.tilePattern as TilePattern) ? { tilePattern: cfg.tilePattern as TilePattern } : {}),
+      ...(isFiniteNonNegative(cfg.tileWasteOverridePct) && cfg.tileWasteOverridePct <= 50 ? { tileWasteOverridePct: cfg.tileWasteOverridePct } : {}),
+      ...(isFinitePositive(cfg.mosqueRowWidthM) ? { mosqueRowWidthM: cfg.mosqueRowWidthM } : {}),
+      ...(isFiniteNumber(cfg.qiblaAngleDeg) && Math.abs(cfg.qiblaAngleDeg) <= 90 ? { qiblaAngleDeg: cfg.qiblaAngleDeg } : {}),
+      ...(VALID_RUG_FINISHINGS.includes(cfg.rugFinishingType as RugFinishingType) ? { rugFinishingType: cfg.rugFinishingType as RugFinishingType } : {}),
+      ...(isFiniteNonNegative(cfg.rugFinishingRatePerM) ? { rugFinishingRatePerM: cfg.rugFinishingRatePerM } : {}),
+      ...(isFiniteNonNegative(cfg.skirtingLinearM) ? { skirtingLinearM: cfg.skirtingLinearM } : {}),
+      ...(isFiniteNonNegative(cfg.skirtingRatePerM) ? { skirtingRatePerM: cfg.skirtingRatePerM } : {}),
+      ...(isFiniteNonNegative(cfg.removalRatePerM2) ? { removalRatePerM2: cfg.removalRatePerM2 } : {}),
+      ...(isFiniteNonNegative(cfg.adhesiveRatePerM2) ? { adhesiveRatePerM2: cfg.adhesiveRatePerM2 } : {}),
     },
     rooms,
     pieceStatuses,

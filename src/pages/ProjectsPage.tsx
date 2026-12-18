@@ -1,10 +1,11 @@
 import { FormEvent, useState } from 'react';
 import { Plus, Copy, Trash2, Ruler, Pencil, X } from 'lucide-react';
 import { FloorPulseStore } from '../hooks/useFloorPulseStore';
-import { ProjectRecord, ProjectStatus } from '../types';
-import { calculateProjectCutting } from '../engines/cutting/cuttingEngine';
+import { FlooringSystem, ProjectRecord, ProjectStatus } from '../types';
+import { calculateProjectCutting, parseStrictNumber } from '../engines/cutting/cuttingEngine';
 import { calculatePricing } from '../engines/pricing/pricingEngine';
-import { formatArea, formatCurrency, formatDateEn, uid } from '../utils/format';
+import { FLOORING_SYSTEM_LABELS } from '../engines/flooring/flooringSystemsEngine';
+import { formatArea, formatCurrency, formatDateEn, generateQuoteNumber, uid } from '../utils/format';
 
 interface ProjectsPageProps {
   store: FloorPulseStore;
@@ -20,6 +21,9 @@ export function ProjectsPage({ store }: ProjectsPageProps) {
   const [clientName, setClientName] = useState('');
   const [clientPhone, setClientPhone] = useState('');
   const [status, setStatus] = useState<ProjectStatus>('مسودة');
+  const [flooringSystem, setFlooringSystem] = useState<FlooringSystem>('roll');
+  const [validityDays, setValidityDays] = useState('14');
+  const [paymentTerms, setPaymentTerms] = useState('50% عند التعميد و 50% عند التسليم');
   const [notes, setNotes] = useState('');
   const [error, setError] = useState<string | null>(null);
 
@@ -29,6 +33,9 @@ export function ProjectsPage({ store }: ProjectsPageProps) {
     setClientName('');
     setClientPhone('');
     setStatus('مسودة');
+    setFlooringSystem('roll');
+    setValidityDays('14');
+    setPaymentTerms('50% عند التعميد و 50% عند التسليم');
     setNotes('');
     setError(null);
   };
@@ -41,11 +48,23 @@ export function ProjectsPage({ store }: ProjectsPageProps) {
     }
     setError(null);
     const now = new Date().toISOString();
+    const vDays = Math.max(1, Math.min(365, Math.round(parseStrictNumber(validityDays) ?? 14)));
 
     if (editingId) {
       const next = projects.map((p) =>
         p.id === editingId
-          ? { ...p, name: name.trim(), clientName: clientName.trim(), clientPhone: clientPhone.trim(), status, notes: notes.trim(), updatedAt: now }
+          ? {
+              ...p,
+              name: name.trim(),
+              clientName: clientName.trim(),
+              clientPhone: clientPhone.trim(),
+              status,
+              validityDays: vDays,
+              paymentTerms: paymentTerms.trim(),
+              notes: notes.trim(),
+              config: { ...p.config, flooringSystem },
+              updatedAt: now,
+            }
           : p,
       );
       const ok = await persistProjects(next);
@@ -62,16 +81,21 @@ export function ProjectsPage({ store }: ProjectsPageProps) {
       clientName: clientName.trim(),
       clientPhone: clientPhone.trim(),
       status,
+      quoteNumber: generateQuoteNumber(projects.length + 1),
+      validityDays: vDays,
+      paymentTerms: paymentTerms.trim(),
       notes: notes.trim(),
       config: {
+        flooringSystem,
         rollWidthM: 4,
         rollLengthM: 25,
-        allowAutoRotate: false,
+        allowAutoRotate: flooringSystem !== 'mosque',
+        allowSeams: true,
         patternRepeatM: 0,
         cuttingAllowanceM: 0,
         materialPricePerM2: 85,
-        underlayPricePerM2: 15,
-        installPricePerM2: 12,
+        underlayPricePerM2: flooringSystem === 'area_rug' || flooringSystem === 'tiles' ? 0 : 15,
+        installPricePerM2: flooringSystem === 'area_rug' ? 0 : 12,
         transportCost: 250,
         discountAmount: 0,
         vatRatePct: 15,
@@ -83,7 +107,7 @@ export function ProjectsPage({ store }: ProjectsPageProps) {
     };
     const ok = await persistProjects([created, ...projects], created.id);
     if (ok) {
-      pushToast('success', `تم إنشاء مشروع "${created.name}".`);
+      pushToast('success', `تم إنشاء مشروع "${created.name}" (${created.quoteNumber}).`);
       resetForm();
     }
   };
@@ -94,6 +118,7 @@ export function ProjectsPage({ store }: ProjectsPageProps) {
       ...p,
       id: uid('proj'),
       name: `${p.name} (نسخة)`,
+      quoteNumber: generateQuoteNumber(projects.length + 1),
       rooms: p.rooms.map((r) => ({ ...r, id: uid('room') })),
       pieceStatuses: {},
       createdAt: now,
@@ -116,6 +141,9 @@ export function ProjectsPage({ store }: ProjectsPageProps) {
     setClientName(p.clientName);
     setClientPhone(p.clientPhone);
     setStatus(p.status);
+    setFlooringSystem(p.config.flooringSystem ?? 'roll');
+    setValidityDays(String(p.validityDays ?? 14));
+    setPaymentTerms(p.paymentTerms ?? '50% عند التعميد و 50% عند التسليم');
     setNotes(p.notes);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -146,13 +174,29 @@ export function ProjectsPage({ store }: ProjectsPageProps) {
             </label>
             <label className="space-y-1">
               <span className="text-[11px] font-semibold text-[var(--fp-muted)]">رقم الجوال</span>
-              <input value={clientPhone} onChange={(e) => setClientPhone(e.target.value)} placeholder="9665XXXXXXXX" className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num" />
+              <input lang="en-US" dir="ltr" inputMode="tel" value={clientPhone} onChange={(e) => setClientPhone(e.target.value)} placeholder="9665XXXXXXXX" className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num" />
+            </label>
+            <label className="space-y-1">
+              <span className="text-[11px] font-semibold text-[var(--fp-muted)]">نظام الأرضية</span>
+              <select value={flooringSystem} onChange={(e) => setFlooringSystem(e.target.value as FlooringSystem)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs">
+                {(Object.keys(FLOORING_SYSTEM_LABELS) as FlooringSystem[]).map((sys) => (
+                  <option key={sys} value={sys}>{FLOORING_SYSTEM_LABELS[sys]}</option>
+                ))}
+              </select>
             </label>
             <label className="space-y-1">
               <span className="text-[11px] font-semibold text-[var(--fp-muted)]">الحالة</span>
               <select value={status} onChange={(e) => setStatus(e.target.value as ProjectStatus)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs">
                 {STATUSES.map((s) => <option key={s} value={s}>{s}</option>)}
               </select>
+            </label>
+            <label className="space-y-1">
+              <span className="text-[11px] font-semibold text-[var(--fp-muted)]">صلاحية العرض (يوم)</span>
+              <input type="number" lang="en-US" dir="ltr" inputMode="numeric" min="1" max="365" value={validityDays} onChange={(e) => setValidityDays(e.target.value)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num" />
+            </label>
+            <label className="space-y-1 lg:col-span-2">
+              <span className="text-[11px] font-semibold text-[var(--fp-muted)]">شروط الدفع</span>
+              <input value={paymentTerms} onChange={(e) => setPaymentTerms(e.target.value)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs" />
             </label>
           </div>
           <input value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="ملاحظات المشروع..." className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-3 py-2 text-xs" />
@@ -179,6 +223,7 @@ export function ProjectsPage({ store }: ProjectsPageProps) {
             hasRooms: p.rooms.length > 0,
           });
           const isCurrent = p.id === activeProjectId;
+          const sys = p.config.flooringSystem ?? 'roll';
 
           return (
             <article
@@ -189,6 +234,10 @@ export function ProjectsPage({ store }: ProjectsPageProps) {
             >
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2 text-[10px] text-[var(--fp-muted)]">
+                    <span className="font-num font-bold text-[var(--fp-cyan)]">{p.quoteNumber || generateQuoteNumber(1)}</span>
+                    <span>· {FLOORING_SYSTEM_LABELS[sys]}</span>
+                  </div>
                   <h3 className="truncate text-base font-bold">{p.name}</h3>
                   <p className="text-xs text-[var(--fp-muted)]">
                     {p.clientName || 'بدون عميل'} · {p.status} · <span className="font-num">{formatDateEn(p.updatedAt)}</span>
