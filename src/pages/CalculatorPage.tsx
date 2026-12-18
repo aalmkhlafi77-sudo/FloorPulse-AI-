@@ -33,6 +33,7 @@ import {
   TILE_PATTERN_WASTE_PCT,
 } from '../engines/flooring/flooringSystemsEngine';
 import { CuttingDiagram } from '../components/calculator/CuttingDiagram';
+import { EnglishNumberInput } from '../components/common/EnglishInputs';
 import {
   AreaRugShape,
   FlooringSystem,
@@ -497,53 +498,33 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
           <div className="grid grid-cols-2 gap-3 md:grid-cols-4 lg:grid-cols-6">
             <label className="space-y-1">
               <span className="block text-[11px] font-semibold text-[var(--fp-muted)]">عرض الرول (m)</span>
-              <input
-                type="number"
-                lang="en-US"
-                dir="ltr"
-                inputMode="decimal"
-                step="0.1"
+              <EnglishNumberInput
                 value={activeProject.config.rollWidthM}
-                onChange={(e) => updateNumericConfig('rollWidthM', e.target.value)}
+                onValueChange={(raw) => { if (raw !== '') updateNumericConfig('rollWidthM', raw); }}
                 className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num"
               />
             </label>
             <label className="space-y-1">
               <span className="block text-[11px] font-semibold text-[var(--fp-muted)]">طول الرول (m)</span>
-              <input
-                type="number"
-                lang="en-US"
-                dir="ltr"
-                inputMode="decimal"
-                step="0.5"
+              <EnglishNumberInput
                 value={activeProject.config.rollLengthM}
-                onChange={(e) => updateNumericConfig('rollLengthM', e.target.value)}
+                onValueChange={(raw) => { if (raw !== '') updateNumericConfig('rollLengthM', raw); }}
                 className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num"
               />
             </label>
             <label className="space-y-1">
               <span className="block text-[11px] font-semibold text-[var(--fp-muted)]">تكرار النقشة (m)</span>
-              <input
-                type="number"
-                lang="en-US"
-                dir="ltr"
-                inputMode="decimal"
-                step="0.05"
+              <EnglishNumberInput
                 value={activeProject.config.patternRepeatM}
-                onChange={(e) => updateNumericConfig('patternRepeatM', e.target.value)}
+                onValueChange={(raw) => { if (raw !== '') updateNumericConfig('patternRepeatM', raw); }}
                 className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num"
               />
             </label>
             <label className="space-y-1">
               <span className="block text-[11px] font-semibold text-[var(--fp-muted)]">سماحية القص (m)</span>
-              <input
-                type="number"
-                lang="en-US"
-                dir="ltr"
-                inputMode="decimal"
-                step="0.05"
+              <EnglishNumberInput
                 value={activeProject.config.cuttingAllowanceM}
-                onChange={(e) => updateNumericConfig('cuttingAllowanceM', e.target.value)}
+                onValueChange={(raw) => { if (raw !== '') updateNumericConfig('cuttingAllowanceM', raw); }}
                 className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num"
               />
             </label>
@@ -568,14 +549,10 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
                 </label>
                 <label className="space-y-1">
                   <span className="block text-[11px] font-semibold text-[var(--fp-muted)]">زاوية القبلة (°)</span>
-                  <input
-                    type="number"
-                    lang="en-US"
-                    dir="ltr"
-                    inputMode="decimal"
-                    step="0.5"
+                  <EnglishNumberInput
+                    allowNegative
                     value={activeProject.config.qiblaAngleDeg ?? 0}
-                    onChange={(e) => updateNumericConfig('qiblaAngleDeg', e.target.value)}
+                    onValueChange={(raw) => { if (raw !== '' && raw !== '-') updateNumericConfig('qiblaAngleDeg', raw); }}
                     className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num"
                   />
                 </label>
@@ -588,53 +565,34 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
           <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-6">
             <label className="space-y-1">
               <span className="block text-[11px] font-semibold text-[var(--fp-muted)]">عرض البلاطة (cm)</span>
-              <input
-                type="number"
-                lang="en-US"
-                dir="ltr"
-                inputMode="decimal"
-                step="5"
+              <EnglishNumberInput
                 value={activeProject.config.tileWidthCm ?? 50}
-                onChange={(e) => updateNumericConfig('tileWidthCm', e.target.value)}
+                onValueChange={(raw) => { if (raw !== '') updateNumericConfig('tileWidthCm', raw); }}
                 className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num"
               />
             </label>
             <label className="space-y-1">
               <span className="block text-[11px] font-semibold text-[var(--fp-muted)]">طول البلاطة (cm)</span>
-              <input
-                type="number"
-                lang="en-US"
-                dir="ltr"
-                inputMode="decimal"
-                step="5"
+              <EnglishNumberInput
                 value={activeProject.config.tileLengthCm ?? 50}
-                onChange={(e) => updateNumericConfig('tileLengthCm', e.target.value)}
+                onValueChange={(raw) => { if (raw !== '') updateNumericConfig('tileLengthCm', raw); }}
                 className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num"
               />
             </label>
             <label className="space-y-1">
               <span className="block text-[11px] font-semibold text-[var(--fp-muted)]">قطع بالصندوق</span>
-              <input
-                type="number"
-                lang="en-US"
-                dir="ltr"
-                inputMode="numeric"
-                step="1"
+              <EnglishNumberInput
+                integer
                 value={activeProject.config.piecesPerBox ?? 20}
-                onChange={(e) => updateNumericConfig('piecesPerBox', e.target.value)}
+                onValueChange={(raw) => { if (raw !== '') updateNumericConfig('piecesPerBox', raw); }}
                 className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num"
               />
             </label>
             <label className="space-y-1">
               <span className="block text-[11px] font-semibold text-[var(--fp-muted)]">تغطية الكرتون (m²)</span>
-              <input
-                type="number"
-                lang="en-US"
-                dir="ltr"
-                inputMode="decimal"
-                step="0.1"
+              <EnglishNumberInput
                 value={activeProject.config.boxCoverageM2 ?? 5}
-                onChange={(e) => updateNumericConfig('boxCoverageM2', e.target.value)}
+                onValueChange={(raw) => { if (raw !== '') updateNumericConfig('boxCoverageM2', raw); }}
                 className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num"
               />
             </label>
@@ -659,16 +617,11 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
             </label>
             <label className="space-y-1">
               <span className="block text-[11px] font-semibold text-[var(--fp-muted)]">هدر مخصص (%)</span>
-              <input
-                type="number"
-                lang="en-US"
-                dir="ltr"
-                inputMode="decimal"
-                step="1"
+              <EnglishNumberInput
                 placeholder={String(TILE_PATTERN_WASTE_PCT[activeProject.config.tilePattern ?? 'quarter_turn'])}
                 value={activeProject.config.tileWasteOverridePct ?? ''}
-                onChange={(e) => {
-                  const val = e.target.value.trim();
+                onValueChange={(raw) => {
+                  const val = raw.trim();
                   if (!val) {
                     void updateActiveProject((p) => ({
                       ...p,
@@ -705,14 +658,9 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
             </label>
             <label className="space-y-1">
               <span className="block text-[11px] font-semibold text-[var(--fp-muted)]">سعر التشطيب (SAR/m طولي)</span>
-              <input
-                type="number"
-                lang="en-US"
-                dir="ltr"
-                inputMode="decimal"
-                step="1"
+              <EnglishNumberInput
                 value={activeProject.config.rugFinishingRatePerM ?? 18}
-                onChange={(e) => updateNumericConfig('rugFinishingRatePerM', e.target.value)}
+                onValueChange={(raw) => { if (raw !== '') updateNumericConfig('rugFinishingRatePerM', raw); }}
                 className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num"
               />
             </label>
@@ -722,23 +670,18 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
         {/* Pricing Inputs */}
         <div className="grid grid-cols-2 gap-3 border-t border-[var(--fp-border)] pt-3 md:grid-cols-3 lg:grid-cols-6">
           {[
-            { label: 'سعر الخامة (SAR/m²)', key: 'materialPricePerM2' as const, step: '0.5', val: activeProject.config.materialPricePerM2 },
-            { label: 'اللباد (SAR/m²)', key: 'underlayPricePerM2' as const, step: '0.5', val: activeProject.config.underlayPricePerM2 },
-            { label: 'التركيب (SAR/m²)', key: 'installPricePerM2' as const, step: '0.5', val: activeProject.config.installPricePerM2 },
-            { label: 'النقل (SAR)', key: 'transportCost' as const, step: '10', val: activeProject.config.transportCost },
-            { label: 'الخصم (SAR)', key: 'discountAmount' as const, step: '10', val: activeProject.config.discountAmount },
-            { label: 'الضريبة (%)', key: 'vatRatePct' as const, step: '1', val: activeProject.config.vatRatePct },
-          ].map(({ label, key, step, val }) => (
+            { label: 'سعر الخامة (SAR/m²)', key: 'materialPricePerM2' as const, val: activeProject.config.materialPricePerM2 },
+            { label: 'اللباد (SAR/m²)', key: 'underlayPricePerM2' as const, val: activeProject.config.underlayPricePerM2 },
+            { label: 'التركيب (SAR/m²)', key: 'installPricePerM2' as const, val: activeProject.config.installPricePerM2 },
+            { label: 'النقل (SAR)', key: 'transportCost' as const, val: activeProject.config.transportCost },
+            { label: 'الخصم (SAR)', key: 'discountAmount' as const, val: activeProject.config.discountAmount },
+            { label: 'الضريبة (%)', key: 'vatRatePct' as const, val: activeProject.config.vatRatePct },
+          ].map(({ label, key, val }) => (
             <label key={key} className="space-y-1">
               <span className="block text-[11px] font-semibold text-[var(--fp-muted)]">{label}</span>
-              <input
-                type="number"
-                lang="en-US"
-                dir="ltr"
-                inputMode="decimal"
-                step={step}
+              <EnglishNumberInput
                 value={val}
-                onChange={(e) => updateNumericConfig(key, e.target.value)}
+                onValueChange={(raw) => { if (raw !== '') updateNumericConfig(key, raw); }}
                 className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num"
               />
             </label>
@@ -749,53 +692,33 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
         <div className="grid grid-cols-2 gap-3 border-t border-[var(--fp-border)] pt-3 md:grid-cols-4">
           <label className="space-y-1">
             <span className="block text-[11px] font-semibold text-[var(--fp-muted)]">نعلات / إطارات (m طولي)</span>
-            <input
-              type="number"
-              lang="en-US"
-              dir="ltr"
-              inputMode="decimal"
-              step="1"
+            <EnglishNumberInput
               value={activeProject.config.skirtingLinearM ?? 0}
-              onChange={(e) => updateNumericConfig('skirtingLinearM', e.target.value)}
+              onValueChange={(raw) => { if (raw !== '') updateNumericConfig('skirtingLinearM', raw); }}
               className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-1.5 text-xs font-num"
             />
           </label>
           <label className="space-y-1">
             <span className="block text-[11px] font-semibold text-[var(--fp-muted)]">سعر النعلات (SAR/m)</span>
-            <input
-              type="number"
-              lang="en-US"
-              dir="ltr"
-              inputMode="decimal"
-              step="1"
+            <EnglishNumberInput
               value={activeProject.config.skirtingRatePerM ?? 0}
-              onChange={(e) => updateNumericConfig('skirtingRatePerM', e.target.value)}
+              onValueChange={(raw) => { if (raw !== '') updateNumericConfig('skirtingRatePerM', raw); }}
               className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-1.5 text-xs font-num"
             />
           </label>
           <label className="space-y-1">
             <span className="block text-[11px] font-semibold text-[var(--fp-muted)]">فك وإزالة القديم (SAR/m²)</span>
-            <input
-              type="number"
-              lang="en-US"
-              dir="ltr"
-              inputMode="decimal"
-              step="1"
+            <EnglishNumberInput
               value={activeProject.config.removalRatePerM2 ?? 0}
-              onChange={(e) => updateNumericConfig('removalRatePerM2', e.target.value)}
+              onValueChange={(raw) => { if (raw !== '') updateNumericConfig('removalRatePerM2', raw); }}
               className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-1.5 text-xs font-num"
             />
           </label>
           <label className="space-y-1">
             <span className="block text-[11px] font-semibold text-[var(--fp-muted)]">غراء / لاصق (SAR/m²)</span>
-            <input
-              type="number"
-              lang="en-US"
-              dir="ltr"
-              inputMode="decimal"
-              step="1"
+            <EnglishNumberInput
               value={activeProject.config.adhesiveRatePerM2 ?? 0}
-              onChange={(e) => updateNumericConfig('adhesiveRatePerM2', e.target.value)}
+              onValueChange={(raw) => { if (raw !== '') updateNumericConfig('adhesiveRatePerM2', raw); }}
               className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-1.5 text-xs font-num"
             />
           </label>
@@ -903,14 +826,9 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
               <span className="text-[11px] font-semibold text-[var(--fp-muted)]">
                 {system === 'area_rug' && rugShape === 'round' ? 'القطر (m)' : 'الطول الكلي (m)'}
               </span>
-              <input
-                type="number"
-                lang="en-US"
-                dir="ltr"
-                inputMode="decimal"
-                step="0.1"
+              <EnglishNumberInput
                 value={roomLen}
-                onChange={(e) => setRoomLen(e.target.value)}
+                onValueChange={setRoomLen}
                 aria-label="الطول الكلي"
                 className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num"
               />
@@ -919,14 +837,9 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
             {!(system === 'area_rug' && rugShape === 'round') && (
               <label className="space-y-1">
                 <span className="text-[11px] font-semibold text-[var(--fp-muted)]">العرض الكلي (m)</span>
-                <input
-                  type="number"
-                  lang="en-US"
-                  dir="ltr"
-                  inputMode="decimal"
-                  step="0.1"
+                <EnglishNumberInput
                   value={roomWid}
-                  onChange={(e) => setRoomWid(e.target.value)}
+                  onValueChange={setRoomWid}
                   aria-label="العرض الكلي"
                   className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num"
                 />
@@ -936,15 +849,10 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
             {system === 'area_rug' ? (
               <label className="space-y-1">
                 <span className="text-[11px] font-semibold text-[var(--fp-muted)]">الكمية (قطع)</span>
-                <input
-                  type="number"
-                  lang="en-US"
-                  dir="ltr"
-                  inputMode="numeric"
-                  min="1"
-                  step="1"
+                <EnglishNumberInput
+                  integer
                   value={rugQty}
-                  onChange={(e) => setRugQty(e.target.value)}
+                  onValueChange={setRugQty}
                   className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num"
                 />
               </label>
@@ -969,28 +877,18 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
             <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
               <label className="space-y-1">
                 <span className="text-[11px] font-semibold text-[var(--fp-muted)]">طول الجزء المقتطع (m)</span>
-                <input
-                  type="number"
-                  lang="en-US"
-                  dir="ltr"
-                  inputMode="decimal"
-                  step="0.1"
+                <EnglishNumberInput
                   value={cutLen}
-                  onChange={(e) => setCutLen(e.target.value)}
+                  onValueChange={setCutLen}
                   aria-label="طول الجزء المقتطع"
                   className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num"
                 />
               </label>
               <label className="space-y-1">
                 <span className="text-[11px] font-semibold text-[var(--fp-muted)]">عرض الجزء المقتطع (m)</span>
-                <input
-                  type="number"
-                  lang="en-US"
-                  dir="ltr"
-                  inputMode="decimal"
-                  step="0.1"
+                <EnglishNumberInput
                   value={cutWid}
-                  onChange={(e) => setCutWid(e.target.value)}
+                  onValueChange={setCutWid}
                   aria-label="عرض الجزء المقتطع"
                   className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num"
                 />
@@ -1002,29 +900,18 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
             <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
               <label className="space-y-1">
                 <span className="text-[11px] font-semibold text-[var(--fp-muted)]">عدد الأعمدة الداخلية</span>
-                <input
-                  type="number"
-                  lang="en-US"
-                  dir="ltr"
-                  inputMode="numeric"
-                  min="0"
-                  step="1"
+                <EnglishNumberInput
+                  integer
                   value={colCount}
-                  onChange={(e) => setColCount(e.target.value)}
+                  onValueChange={setColCount}
                   className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num"
                 />
               </label>
               <label className="space-y-1">
                 <span className="text-[11px] font-semibold text-[var(--fp-muted)]">مساحة كل عمود (m²)</span>
-                <input
-                  type="number"
-                  lang="en-US"
-                  dir="ltr"
-                  inputMode="decimal"
-                  min="0"
-                  step="0.05"
+                <EnglishNumberInput
                   value={colArea}
-                  onChange={(e) => setColArea(e.target.value)}
+                  onValueChange={setColArea}
                   className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num"
                 />
               </label>
@@ -1180,20 +1067,16 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
           </label>
           <label className="space-y-1">
             <span className="text-[11px] font-semibold text-[var(--fp-muted)]">صلاحية العرض (أيام)</span>
-            <input
-              type="number"
-              lang="en-US"
-              dir="ltr"
-              inputMode="numeric"
-              min="1"
-              max="365"
+            <EnglishNumberInput
+              integer
               value={activeProject.validityDays ?? 14}
-              onChange={(e) =>
+              onValueChange={(raw) => {
+                if (raw === '') return;
                 void updateActiveProject((p) => ({
                   ...p,
-                  validityDays: Math.max(1, Math.min(365, Math.round(parseStrictNumber(e.target.value) ?? 14))),
-                }))
-              }
+                  validityDays: Math.max(1, Math.min(365, Math.round(parseStrictNumber(raw) ?? 14))),
+                }));
+              }}
               className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-1.5 text-xs font-num"
             />
           </label>

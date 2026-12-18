@@ -3,6 +3,7 @@ import { Plus, Trash2, Pencil, Printer, Share2, X, ShieldCheck, AlertTriangle } 
 import { FloorPulseStore } from '../hooks/useFloorPulseStore';
 import { ScheduleRecord, ScheduleStatus } from '../types';
 import { buildWhatsAppHref, toEnDigits, uid } from '../utils/format';
+import { EnglishDateInput, EnglishNumberInput, EnglishTimeInput } from '../components/common/EnglishInputs';
 
 interface SchedulePageProps {
   store: FloorPulseStore;
@@ -155,17 +156,28 @@ export function SchedulePage({ store }: SchedulePageProps) {
             </label>
             <label className="space-y-1">
               <span className="text-[11px] font-semibold text-[var(--fp-muted)]">تاريخ التركيب *</span>
-              <input type="date" lang="en-US" dir="ltr" value={installDate} onChange={(e) => setInstallDate(e.target.value)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num" />
-              <span className="block text-[10px] font-num text-[var(--fp-muted)]">{installDate || '-'}</span>
+              <EnglishDateInput
+                value={installDate}
+                onValueChange={setInstallDate}
+                className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num"
+              />
             </label>
             <label className="space-y-1">
               <span className="text-[11px] font-semibold text-[var(--fp-muted)]">الوقت</span>
-              <input type="time" lang="en-US" dir="ltr" value={installTime} onChange={(e) => setInstallTime(e.target.value)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num" />
-              <span className="block text-[10px] font-num text-[var(--fp-muted)]">{installTime || '-'}</span>
+              <EnglishTimeInput
+                value={installTime}
+                onValueChange={setInstallTime}
+                className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num"
+              />
             </label>
             <label className="space-y-1">
               <span className="text-[11px] font-semibold text-[var(--fp-muted)]">الضمان (سنوات)</span>
-              <input type="number" lang="en-US" dir="ltr" inputMode="numeric" min="0" max="50" value={warrantyYears} onChange={(e) => setWarrantyYears(e.target.value)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num" />
+              <EnglishNumberInput
+                integer
+                value={warrantyYears}
+                onValueChange={setWarrantyYears}
+                className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num"
+              />
             </label>
             <label className="space-y-1">
               <span className="text-[11px] font-semibold text-[var(--fp-muted)]">حالة الموعد</span>

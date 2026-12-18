@@ -15,10 +15,14 @@ import { calculatePricing, roundCurrency, validatePricingInput } from '../src/en
 import {
   applyHomography,
   applyPerspectiveHandleDrag,
+  computeExpandedUvBounds,
   computeHomography,
+  findClosestPolygonEdge,
   getPerspectiveHandles,
   getPropHandlePositions,
   hitTestPerspectiveHandle,
+  insertPointOnClosestEdge,
+  invertHomography,
   isPointInRotatedProp,
   isValidQuad,
   normalizeAngleDeg,
@@ -1302,3 +1306,56 @@ test('Backup round-trip preserves yawDeg, flooringSystem, tilePattern, and quote
   assert.equal(parsed.envelope!.data.projects[0].config.tilePattern, 'herringbone');
 });
 
+test('Wall-to-wall expanded UV bounds cover full floorPoly outside perspectiveQuad without horizon flip', () => {
+  const src: PerspectiveQuad = [
+    { x: 0, y: 0 },
+    { x: 1024, y: 0 },
+    { x: 1024, y: 1024 },
+    { x: 0, y: 1024 },
+  ];
+  const emptyScene = SEED_SCENES.find((s) => s.id === 'scene-empty')!;
+  const H = computeHomography(src, emptyScene.perspectiveQuad);
+  assert.ok(H);
+  const Hinv = invertHomography(H!);
+  assert.ok(Hinv);
+
+  // Round-trip inverse check on center point
+  const fwd = applyHomography(H!, { x: 512, y: 512 });
+  const back = applyHomography(Hinv!, fwd);
+  assert.ok(Math.abs(back.x - 512) < 1e-3);
+  assert.ok(Math.abs(back.y - 512) < 1e-3);
+
+  // Expanding over a floorPoly wider than perspectiveQuad MUST push uMin < 0 and uMax > 1
+  const bounds = computeExpandedUvBounds(H!, emptyScene.floorPoly, 1024, 1024);
+  assert.ok(bounds.uMin < 0, `Expected uMin < 0 to cover left bare triangle, got ${bounds.uMin}`);
+  assert.ok(bounds.uMax > 1, `Expected uMax > 1 to cover right bare triangle, got ${bounds.uMax}`);
+  assert.ok(bounds.vMax >= 1, `Expected vMax >= 1, got ${bounds.vMax}`);
+
+  // All 4 projected corners of expanded UV bounds must stay safely in front of horizon (w > 0.1)
+  const testCorners = [
+    [bounds.uMin, bounds.vMin],
+    [bounds.uMax, bounds.vMin],
+    [bounds.uMin, bounds.vMax],
+    [bounds.uMax, bounds.vMax],
+  ];
+  for (const [uc, vc] of testCorners) {
+    const w = H![6] * (uc * 1024) + H![7] * (vc * 1024) + H![8];
+    assert.ok(w >= 0.12, `Corner (${uc}, ${vc}) flipped near horizon with w=${w}`);
+  }
+});
+
+test('Polygon edge hit-testing inserts a new corner directly on the closest segment', () => {
+  const poly = [
+    { x: 100, y: 400 },
+    { x: 900, y: 400 },
+    { x: 1100, y: 700 },
+    { x: 0, y: 700 },
+  ];
+  const hit = findClosestPolygonEdge(poly, { x: 500, y: 412 });
+  assert.equal(hit.edgeIndex, 0);
+  assert.ok(hit.distance < 15);
+  const next = insertPointOnClosestEdge(poly, { x: 500, y: 400 });
+  assert.equal(next.length, 5);
+  assert.deepEqual(next[1], { x: 500, y: 400 });
+  assert.equal(toEnDigits('٠١٢٣٤٥٦٧٨٩٫٥'), '0123456789.5');
+});

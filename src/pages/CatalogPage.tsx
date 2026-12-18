@@ -7,6 +7,7 @@ import { FLOORING_SYSTEM_LABELS, MOSQUE_ROW_WIDTHS, TILE_PATTERN_LABELS } from '
 import { validateAndReadImageFile } from '../services/images/imageValidation';
 import { isAllowedImageSource } from '../services/images/imagePolicy';
 import { formatCurrency, formatNum, uid } from '../utils/format';
+import { EnglishNumberInput } from '../components/common/EnglishInputs';
 
 interface CatalogPageProps {
   store: FloorPulseStore;
@@ -305,7 +306,7 @@ export function CatalogPage({ store }: CatalogPageProps) {
             </label>
             <label className="space-y-1">
               <span className="text-[11px] font-semibold text-[var(--fp-muted)]">السعر (SAR/m²)</span>
-              <input type="number" lang="en-US" dir="ltr" inputMode="decimal" step="0.5" value={price} onChange={(e) => setPrice(e.target.value)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num" />
+              <EnglishNumberInput value={price} onValueChange={setPrice} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num" />
             </label>
             <label className="space-y-1">
               <span className="text-[11px] font-semibold text-[var(--fp-muted)]">اتجاه الوبرة</span>
@@ -317,15 +318,15 @@ export function CatalogPage({ store }: CatalogPageProps) {
             </label>
             <label className="space-y-1">
               <span className="text-[11px] font-semibold text-[var(--fp-muted)]">عرض الرول (m)</span>
-              <input type="number" lang="en-US" dir="ltr" inputMode="decimal" step="0.1" value={rollWidth} onChange={(e) => setRollWidth(e.target.value)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num" />
+              <EnglishNumberInput value={rollWidth} onValueChange={setRollWidth} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num" />
             </label>
             <label className="space-y-1">
               <span className="text-[11px] font-semibold text-[var(--fp-muted)]">طول الرول (m)</span>
-              <input type="number" lang="en-US" dir="ltr" inputMode="decimal" step="0.5" value={rollLength} onChange={(e) => setRollLength(e.target.value)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num" />
+              <EnglishNumberInput value={rollLength} onValueChange={setRollLength} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num" />
             </label>
             <label className="space-y-1">
               <span className="text-[11px] font-semibold text-[var(--fp-muted)]">تكرار النقشة (m)</span>
-              <input type="number" lang="en-US" dir="ltr" inputMode="decimal" step="0.05" value={patternRepeat} onChange={(e) => setPatternRepeat(e.target.value)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num" />
+              <EnglishNumberInput value={patternRepeat} onValueChange={setPatternRepeat} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num" />
             </label>
             <label className="space-y-1">
               <span className="text-[11px] font-semibold text-[var(--fp-muted)]">صورة الخامة (IndexedDB)</span>
@@ -337,19 +338,19 @@ export function CatalogPage({ store }: CatalogPageProps) {
             <div className="grid grid-cols-2 gap-3 rounded-xl border border-[var(--fp-border)] bg-[var(--fp-surface-alt)] p-3 md:grid-cols-5">
               <label className="space-y-1">
                 <span className="text-[11px] font-semibold text-[var(--fp-muted)]">عرض البلاطة (cm)</span>
-                <input type="number" lang="en-US" dir="ltr" inputMode="decimal" value={tileWcm} onChange={(e) => setTileWcm(e.target.value)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2 py-1.5 text-xs font-num" />
+                <EnglishNumberInput value={tileWcm} onValueChange={setTileWcm} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2 py-1.5 text-xs font-num" />
               </label>
               <label className="space-y-1">
                 <span className="text-[11px] font-semibold text-[var(--fp-muted)]">طول البلاطة (cm)</span>
-                <input type="number" lang="en-US" dir="ltr" inputMode="decimal" value={tileLcm} onChange={(e) => setTileLcm(e.target.value)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2 py-1.5 text-xs font-num" />
+                <EnglishNumberInput value={tileLcm} onValueChange={setTileLcm} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2 py-1.5 text-xs font-num" />
               </label>
               <label className="space-y-1">
                 <span className="text-[11px] font-semibold text-[var(--fp-muted)]">قطع بالصندوق</span>
-                <input type="number" lang="en-US" dir="ltr" inputMode="numeric" value={piecesPerBox} onChange={(e) => setPiecesPerBox(e.target.value)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2 py-1.5 text-xs font-num" />
+                <EnglishNumberInput integer value={piecesPerBox} onValueChange={setPiecesPerBox} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2 py-1.5 text-xs font-num" />
               </label>
               <label className="space-y-1">
                 <span className="text-[11px] font-semibold text-[var(--fp-muted)]">تغطية الكرتون (m²)</span>
-                <input type="number" lang="en-US" dir="ltr" inputMode="decimal" step="0.1" value={boxCoverageM2} onChange={(e) => setBoxCoverageM2(e.target.value)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2 py-1.5 text-xs font-num" />
+                <EnglishNumberInput value={boxCoverageM2} onValueChange={setBoxCoverageM2} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2 py-1.5 text-xs font-num" />
               </label>
               <label className="space-y-1">
                 <span className="text-[11px] font-semibold text-[var(--fp-muted)]">النمط الافتراضي</span>
@@ -377,7 +378,7 @@ export function CatalogPage({ store }: CatalogPageProps) {
             <div className="grid grid-cols-2 gap-3 rounded-xl border border-[var(--fp-border)] bg-[var(--fp-surface-alt)] p-3 md:grid-cols-4">
               <label className="space-y-1">
                 <span className="text-[11px] font-semibold text-[var(--fp-muted)]">سعر التشطيب (SAR/m)</span>
-                <input type="number" lang="en-US" dir="ltr" inputMode="decimal" value={defaultFinishingRatePerM} onChange={(e) => setDefaultFinishingRatePerM(e.target.value)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2 py-1.5 text-xs font-num" />
+                <EnglishNumberInput value={defaultFinishingRatePerM} onValueChange={setDefaultFinishingRatePerM} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2 py-1.5 text-xs font-num" />
               </label>
             </div>
           )}

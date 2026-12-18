@@ -31,8 +31,10 @@ import { FloorPulseStore } from '../hooks/useFloorPulseStore';
 import { renderStudioCanvas, RenderResources } from '../engines/visualization/floorRenderer';
 import {
   applyPerspectiveHandleDrag,
+  findClosestPolygonEdge,
   getPropHandlePositions,
   hitTestPerspectiveHandle,
+  insertPointOnClosestEdge,
   isPointInPolygon,
   isPointInRotatedProp,
   normalizeAngleDeg,
@@ -101,6 +103,7 @@ export function StudioPage({ store }: StudioPageProps) {
   const [swatchQuery, setSwatchQuery] = useState('');
   const [hoveredHandle, setHoveredHandle] = useState<{ type: 'poly' | 'quad'; index: number } | null>(null);
   const [resourceVersion, setResourceVersion] = useState(0);
+  const [tracingPoly, setTracingPoly] = useState<{ x: number; y: number }[] | null>(null);
 
   const dragStateRef = useRef<
     | null
@@ -134,9 +137,10 @@ export function StudioPage({ store }: StudioPageProps) {
         panX: pan.x,
         panY: pan.y,
         hoveredHandle,
+        tracingPoly,
       });
     });
-  }, [activeTool, zoom, pan, hoveredHandle]);
+  }, [activeTool, zoom, pan, hoveredHandle, tracingPoly]);
 
   // Load room scene image lazily & cache in ref
   useEffect(() => {
@@ -231,7 +235,7 @@ export function StudioPage({ store }: StudioPageProps) {
   // Redraw on any state/resource/viewport change
   useEffect(() => {
     scheduleDraw();
-  }, [studio, activeTool, zoom, pan, hoveredHandle, resourceVersion, isFullscreen, prefs.studioPanelVisible, prefs.studioSplitPct, scheduleDraw]);
+  }, [studio, activeTool, zoom, pan, hoveredHandle, tracingPoly, resourceVersion, isFullscreen, prefs.studioPanelVisible, prefs.studioSplitPct, scheduleDraw]);
 
   // ResizeObserver keeps Canvas crisp across viewport/sidebar changes
   useEffect(() => {
@@ -312,9 +316,34 @@ export function StudioPage({ store }: StudioPageProps) {
 
     if (activeTool === 'poly') {
       const hitRadius = 22 / Math.max(0.5, zoom);
+      const clampedPt = {
+        x: Math.round(Math.max(0, Math.min(SCENE_CANVAS_WIDTH, scenePt.x))),
+        y: Math.round(Math.max(0, Math.min(SCENE_CANVAS_HEIGHT, scenePt.y))),
+      };
+      if (tracingPoly !== null) {
+        // Clicking near point #1 closes & applies the traced polygon when >= 3 points exist
+        if (tracingPoly.length >= 3 && Math.hypot(tracingPoly[0].x - clampedPt.x, tracingPoly[0].y - clampedPt.y) <= hitRadius) {
+          const finalPoly = [...tracingPoly];
+          setTracingPoly(null);
+          updateStudio((prev) => ({ ...prev, floorPoly: finalPoly }), true);
+          pushToast('success', 'تم تحديد كامل حدود الأرضية وتغطيتها بالفرش.');
+          return;
+        }
+        setTracingPoly([...tracingPoly, clampedPt]);
+        return;
+      }
       const hit = studio.floorPoly.findIndex((p) => Math.hypot(p.x - scenePt.x, p.y - scenePt.y) <= hitRadius);
       if (hit !== -1) {
         dragStateRef.current = { kind: 'poly', index: hit };
+        return;
+      }
+      // Clicking close to any edge inserts a new corner vertex directly on that edge and starts dragging it
+      const edgeHit = findClosestPolygonEdge(studio.floorPoly, clampedPt);
+      if (edgeHit.distance <= hitRadius * 1.15) {
+        const nextPoly = insertPointOnClosestEdge(studio.floorPoly, edgeHit.point);
+        const insertedIdx = edgeHit.edgeIndex + 1;
+        updateStudio((prev) => ({ ...prev, floorPoly: nextPoly }), false);
+        dragStateRef.current = { kind: 'poly', index: insertedIdx };
       }
       return;
     }
@@ -805,14 +834,98 @@ export function StudioPage({ store }: StudioPageProps) {
   const handleAddPolyPoint = () => {
     updateStudio((prev) => {
       const poly = prev.floorPoly;
-      const a = poly[0];
-      const b = poly[poly.length - 1];
-      const mid = { x: Math.round((a.x + b.x) / 2), y: Math.round((a.y + b.y) / 2) };
-      if (!isPointInPolygon(mid, poly) && poly.length >= 3) {
-        return { ...prev, floorPoly: [...poly, mid] };
+      // Insert midpoint on the longest edge so users get a useful new corner point
+      let longestIdx = 0;
+      let longestLen = -1;
+      for (let i = 0; i < poly.length; i++) {
+        const a = poly[i];
+        const b = poly[(i + 1) % poly.length];
+        const len = Math.hypot(b.x - a.x, b.y - a.y);
+        if (len > longestLen) {
+          longestLen = len;
+          longestIdx = i;
+        }
       }
-      return { ...prev, floorPoly: [...poly, { x: mid.x + 12, y: mid.y }] };
+      const a = poly[longestIdx];
+      const b = poly[(longestIdx + 1) % poly.length];
+      const mid = { x: Math.round((a.x + b.x) / 2), y: Math.round((a.y + b.y) / 2) };
+      const next = [...poly];
+      next.splice(longestIdx + 1, 0, mid);
+      return { ...prev, floorPoly: isPointInPolygon(mid, poly) || poly.length >= 3 ? next : [...poly, mid] };
     }, true);
+  };
+
+  const handleStartTracingPoly = () => {
+    setActiveTool('poly');
+    setTracingPoly([]);
+    pushToast('info', 'انقر زوايا الأرضية بالترتيب، ثم اضغط النقطة الأولى أو زر «إنهاء وتطبيق».');
+  };
+
+  const handleFinishTracingPoly = () => {
+    if (!tracingPoly || tracingPoly.length < 3) {
+      pushToast('warning', 'أضف 3 نقاط على الأقل لتشكيل حدود الأرضية.');
+      return;
+    }
+    const finalPoly = [...tracingPoly];
+    setTracingPoly(null);
+    updateStudio((prev) => ({ ...prev, floorPoly: finalPoly }), true);
+    pushToast('success', 'تم تطبيق حدود الأرضية الجديدة وتمديد الفرش تلقائياً عليها.');
+  };
+
+  const handleCancelTracingPoly = () => {
+    setTracingPoly(null);
+  };
+
+  const handleCoverFullFloor = () => {
+    if (!activeScene) return;
+    const basePoly = activeScene.floorPoly;
+    const topY = Math.max(240, Math.min(...basePoly.map((p) => p.y)));
+    const fullPoly = [
+      { x: 2, y: Math.round(topY + 30) },
+      { x: Math.round(SCENE_CANVAS_WIDTH * 0.25), y: Math.round(topY) },
+      { x: Math.round(SCENE_CANVAS_WIDTH * 0.75), y: Math.round(topY) },
+      { x: SCENE_CANVAS_WIDTH - 2, y: Math.round(topY + 30) },
+      { x: SCENE_CANVAS_WIDTH - 2, y: SCENE_CANVAS_HEIGHT - 1 },
+      { x: 2, y: SCENE_CANVAS_HEIGHT - 1 },
+    ];
+    const fullQuad: PerspectiveQuad = [
+      { x: Math.round(SCENE_CANVAS_WIDTH * 0.2), y: Math.round(topY) },
+      { x: Math.round(SCENE_CANVAS_WIDTH * 0.8), y: Math.round(topY) },
+      { x: SCENE_CANVAS_WIDTH + 40, y: SCENE_CANVAS_HEIGHT },
+      { x: -40, y: SCENE_CANVAS_HEIGHT },
+    ];
+    updateStudio(
+      (prev) => ({
+        ...prev,
+        floorPoly: fullPoly,
+        perspectiveQuad: fullQuad,
+        layerA: { ...prev.layerA, layingMode: prev.layerA.layingMode === 'center_rug' ? 'wall_to_wall' : prev.layerA.layingMode },
+      }),
+      true,
+    );
+    setTracingPoly(null);
+    pushToast('success', 'تم توسيع الفرش لتغطية كامل مساحة الأرضية من الجدار إلى الجدار.');
+  };
+
+  const handleFitQuadToFloor = () => {
+    const xs = studio.floorPoly.map((p) => p.x);
+    const ys = studio.floorPoly.map((p) => p.y);
+    const minX = Math.min(...xs);
+    const maxX = Math.max(...xs);
+    const minY = Math.min(...ys);
+    const maxY = Math.max(...ys);
+    // Find average X of vertices near top edge to maintain natural trapezoidal perspective
+    const topPts = studio.floorPoly.filter((p) => p.y <= minY + (maxY - minY) * 0.25);
+    const topLeftX = topPts.length ? Math.min(...topPts.map((p) => p.x)) : minX + (maxX - minX) * 0.2;
+    const topRightX = topPts.length ? Math.max(...topPts.map((p) => p.x)) : maxX - (maxX - minX) * 0.2;
+    const nextQuad: PerspectiveQuad = [
+      { x: Math.round(topLeftX), y: Math.round(minY) },
+      { x: Math.round(Math.max(topLeftX + 120, topRightX)), y: Math.round(minY) },
+      { x: Math.round(maxX), y: Math.round(maxY) },
+      { x: Math.round(minX), y: Math.round(maxY) },
+    ];
+    updateStudio((prev) => ({ ...prev, perspectiveQuad: nextQuad }), true);
+    pushToast('success', 'تمت مواءمة شبكة المنظور مع حدود الأرضية الحالية.');
   };
 
   return (
@@ -1007,7 +1120,9 @@ export function StudioPage({ store }: StudioPageProps) {
             <div className="pointer-events-none absolute top-2.5 left-2.5 z-10 rounded-md bg-[#080F1D]/80 px-2.5 py-1 text-[11px] font-semibold text-sky-300 backdrop-blur-sm">
               {studio.compareMode === 'two_models' || studio.compareMode === 'side_by_side'
                 ? `B · ${studio.layerB.name}`
-                : 'قبل التركيب'}
+                : studio.compareMode === 'single'
+                  ? `معاينة · ${studio.layerA.name}`
+                  : 'قبل التركيب'}
             </div>
             {studio.compareMode !== 'single' && (
               <div className="pointer-events-none absolute top-2.5 right-2.5 z-10 rounded-md bg-[#080F1D]/80 px-2.5 py-1 text-[11px] font-semibold text-[#F5C451] backdrop-blur-sm">
@@ -1019,6 +1134,25 @@ export function StudioPage({ store }: StudioPageProps) {
             <div className="pointer-events-none absolute top-11 left-2.5 z-10 rounded-md bg-[#080F1D]/80 px-2.5 py-1 text-[11px] font-semibold text-slate-100 backdrop-blur-sm font-num">
               {formatArea(currentNetArea)}
             </div>
+            {activeTool === 'poly' && tracingPoly !== null && (
+              <div className="absolute bottom-3 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-xl border border-[var(--fp-gold)]/70 bg-[#080F1D]/92 px-3 py-2 text-xs text-white shadow-xl backdrop-blur-sm">
+                <span className="font-semibold">وضع رسم الأرضية: <span className="font-num text-[var(--fp-gold)]">{tracingPoly.length}</span> نقطة</span>
+                <button
+                  type="button"
+                  onClick={handleFinishTracingPoly}
+                  className="rounded-md bg-[#10B981] px-2.5 py-1 text-[11px] font-bold text-[#080F1D] hover:brightness-110"
+                >
+                  إنهاء وتطبيق
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCancelTracingPoly}
+                  className="rounded-md border border-slate-600 px-2 py-1 text-[11px] hover:bg-slate-800"
+                >
+                  إلغاء
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Bottom Stage Controls: compare mode, side switcher, zoom & desktop split ratio */}
@@ -1134,6 +1268,7 @@ export function StudioPage({ store }: StudioPageProps) {
               onRemovePolyPoint={handleRemovePolyPoint}
               onResetFloor={() => {
                 if (!activeScene) return;
+                setTracingPoly(null);
                 updateStudio(
                   (prev) => ({
                     ...prev,
@@ -1148,6 +1283,13 @@ export function StudioPage({ store }: StudioPageProps) {
                   true,
                 );
               }}
+              onCoverFullFloor={handleCoverFullFloor}
+              onFitQuadToFloor={handleFitQuadToFloor}
+              isTracingPoly={tracingPoly !== null}
+              tracingPointsCount={tracingPoly?.length ?? 0}
+              onStartTracingPoly={handleStartTracingPoly}
+              onFinishTracingPoly={handleFinishTracingPoly}
+              onCancelTracingPoly={handleCancelTracingPoly}
               onAddFurniture={handleAddFurniture}
               onUploadFurniturePng={handleUploadFurniturePng}
               onTransformProp={handleTransformProp}

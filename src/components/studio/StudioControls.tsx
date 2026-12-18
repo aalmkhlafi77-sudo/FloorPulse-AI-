@@ -22,6 +22,7 @@ import {
   StudioState,
 } from '../../types';
 import { AccordionGroup } from './AccordionGroup';
+import { EnglishNumberInput } from '../common/EnglishInputs';
 import { formatArea } from '../../utils/format';
 import { roomNetArea } from '../../engines/cutting/cuttingEngine';
 
@@ -42,6 +43,13 @@ interface StudioControlsProps {
   onAddPolyPoint: () => void;
   onRemovePolyPoint: () => void;
   onResetFloor: () => void;
+  onCoverFullFloor: () => void;
+  onFitQuadToFloor: () => void;
+  isTracingPoly: boolean;
+  tracingPointsCount: number;
+  onStartTracingPoly: () => void;
+  onFinishTracingPoly: () => void;
+  onCancelTracingPoly: () => void;
   onAddFurniture: (asset: FurnitureAsset) => void;
   onUploadFurniturePng: (e: ChangeEvent<HTMLInputElement>) => void;
   onTransformProp: (
@@ -83,6 +91,13 @@ export function StudioControls({
   onAddPolyPoint,
   onRemovePolyPoint,
   onResetFloor,
+  onCoverFullFloor,
+  onFitQuadToFloor,
+  isTracingPoly,
+  tracingPointsCount,
+  onStartTracingPoly,
+  onFinishTracingPoly,
+  onCancelTracingPoly,
   onAddFurniture,
   onUploadFurniturePng,
   onTransformProp,
@@ -214,34 +229,22 @@ export function StudioControls({
           <div className="grid grid-cols-2 gap-2">
             <label className="space-y-1">
               <span className="text-[11px] text-[var(--fp-muted)]">الطول (m)</span>
-              <input
-                type="number"
-                lang="en-US"
-                dir="ltr"
-                inputMode="decimal"
-                min="0.5"
-                step="0.1"
+              <EnglishNumberInput
                 value={studio.roomLengthM}
-                onChange={(e) => {
-                  const v = Number(e.target.value);
-                  if (Number.isFinite(v) && v > 0) onUpdateDimensions({ roomLengthM: v });
+                onValueChange={(raw) => {
+                  const v = Number(raw);
+                  if (raw !== '' && Number.isFinite(v) && v > 0) onUpdateDimensions({ roomLengthM: v });
                 }}
                 className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-1.5 text-xs font-num"
               />
             </label>
             <label className="space-y-1">
               <span className="text-[11px] text-[var(--fp-muted)]">العرض (m)</span>
-              <input
-                type="number"
-                lang="en-US"
-                dir="ltr"
-                inputMode="decimal"
-                min="0.5"
-                step="0.1"
+              <EnglishNumberInput
                 value={studio.roomWidthM}
-                onChange={(e) => {
-                  const v = Number(e.target.value);
-                  if (Number.isFinite(v) && v > 0) onUpdateDimensions({ roomWidthM: v });
+                onValueChange={(raw) => {
+                  const v = Number(raw);
+                  if (raw !== '' && Number.isFinite(v) && v > 0) onUpdateDimensions({ roomWidthM: v });
                 }}
                 className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-1.5 text-xs font-num"
               />
@@ -251,17 +254,11 @@ export function StudioControls({
             <div className="grid grid-cols-2 gap-2">
               <label className="space-y-1">
                 <span className="text-[11px] text-[var(--fp-muted)]">طول الاقتطاع (m)</span>
-                <input
-                  type="number"
-                  lang="en-US"
-                  dir="ltr"
-                  inputMode="decimal"
-                  min="0.1"
-                  step="0.1"
+                <EnglishNumberInput
                   value={studio.cutLengthM}
-                  onChange={(e) => {
-                    const v = Number(e.target.value);
-                    if (Number.isFinite(v) && v >= 0 && v < studio.roomLengthM) {
+                  onValueChange={(raw) => {
+                    const v = Number(raw);
+                    if (raw !== '' && Number.isFinite(v) && v >= 0 && v < studio.roomLengthM) {
                       onUpdateDimensions({ cutLengthM: v });
                     }
                   }}
@@ -270,17 +267,11 @@ export function StudioControls({
               </label>
               <label className="space-y-1">
                 <span className="text-[11px] text-[var(--fp-muted)]">عرض الاقتطاع (m)</span>
-                <input
-                  type="number"
-                  lang="en-US"
-                  dir="ltr"
-                  inputMode="decimal"
-                  min="0.1"
-                  step="0.1"
+                <EnglishNumberInput
                   value={studio.cutWidthM}
-                  onChange={(e) => {
-                    const v = Number(e.target.value);
-                    if (Number.isFinite(v) && v >= 0 && v < studio.roomWidthM) {
+                  onValueChange={(raw) => {
+                    const v = Number(raw);
+                    if (raw !== '' && Number.isFinite(v) && v >= 0 && v < studio.roomWidthM) {
                       onUpdateDimensions({ cutWidthM: v });
                     }
                   }}
@@ -346,36 +337,24 @@ export function StudioControls({
             <div className="grid grid-cols-2 gap-1.5">
               <label className="space-y-0.5">
                 <span className="text-[10px] text-[var(--fp-muted)]">طول السجادة (m)</span>
-                <input
-                  type="number"
-                  lang="en-US"
-                  dir="ltr"
-                  inputMode="decimal"
-                  min="0.5"
-                  step="0.1"
+                <EnglishNumberInput
                   value={activeLayer.rugLengthM ?? ''}
                   placeholder="تلقائي"
-                  onChange={(e) => {
-                    const v = Number(e.target.value);
-                    onUpdateLayer({ rugLengthM: Number.isFinite(v) && v > 0 ? v : undefined });
+                  onValueChange={(raw) => {
+                    const v = Number(raw);
+                    onUpdateLayer({ rugLengthM: raw !== '' && Number.isFinite(v) && v > 0 ? v : undefined });
                   }}
                   className="w-full rounded border border-[var(--fp-border)] bg-[var(--fp-surface-alt)] px-2 py-1 text-[11px] font-num"
                 />
               </label>
               <label className="space-y-0.5">
                 <span className="text-[10px] text-[var(--fp-muted)]">عرض السجادة (m)</span>
-                <input
-                  type="number"
-                  lang="en-US"
-                  dir="ltr"
-                  inputMode="decimal"
-                  min="0.5"
-                  step="0.1"
+                <EnglishNumberInput
                   value={activeLayer.rugWidthM ?? ''}
                   placeholder="تلقائي"
-                  onChange={(e) => {
-                    const v = Number(e.target.value);
-                    onUpdateLayer({ rugWidthM: Number.isFinite(v) && v > 0 ? v : undefined });
+                  onValueChange={(raw) => {
+                    const v = Number(raw);
+                    onUpdateLayer({ rugWidthM: raw !== '' && Number.isFinite(v) && v > 0 ? v : undefined });
                   }}
                   className="w-full rounded border border-[var(--fp-border)] bg-[var(--fp-surface-alt)] px-2 py-1 text-[11px] font-num"
                 />
@@ -450,34 +429,22 @@ export function StudioControls({
             <div className="grid grid-cols-2 gap-1.5">
               <label className="space-y-0.5">
                 <span className="text-[10px] text-[var(--fp-muted)]">طول البلاطة (m)</span>
-                <input
-                  type="number"
-                  lang="en-US"
-                  dir="ltr"
-                  inputMode="decimal"
-                  min="0.2"
-                  step="0.05"
+                <EnglishNumberInput
                   value={activeLayer.tileSizeM}
-                  onChange={(e) => {
-                    const v = Number(e.target.value);
-                    if (Number.isFinite(v) && v >= 0.2) onUpdateLayer({ tileSizeM: v });
+                  onValueChange={(raw) => {
+                    const v = Number(raw);
+                    if (raw !== '' && Number.isFinite(v) && v >= 0.2) onUpdateLayer({ tileSizeM: v });
                   }}
                   className="w-full rounded border border-[var(--fp-border)] bg-[var(--fp-surface-alt)] px-2 py-1 text-[11px] font-num"
                 />
               </label>
               <label className="space-y-0.5">
                 <span className="text-[10px] text-[var(--fp-muted)]">عرض البلاطة (m)</span>
-                <input
-                  type="number"
-                  lang="en-US"
-                  dir="ltr"
-                  inputMode="decimal"
-                  min="0.2"
-                  step="0.05"
+                <EnglishNumberInput
                   value={activeLayer.tileWidthM ?? activeLayer.tileSizeM}
-                  onChange={(e) => {
-                    const v = Number(e.target.value);
-                    if (Number.isFinite(v) && v >= 0.2) onUpdateLayer({ tileWidthM: v });
+                  onValueChange={(raw) => {
+                    const v = Number(raw);
+                    if (raw !== '' && Number.isFinite(v) && v >= 0.2) onUpdateLayer({ tileWidthM: v });
                   }}
                   className="w-full rounded border border-[var(--fp-border)] bg-[var(--fp-surface-alt)] px-2 py-1 text-[11px] font-num"
                 />
@@ -527,8 +494,43 @@ export function StudioControls({
         onToggle={toggleGroup}
       >
         <p className="text-[11px] text-[var(--fp-muted)] leading-relaxed">
-          اختر أداة «حدود الأرضية» من الشريط العلوي لسحب النقاط على المشهد بدقة ومنع خروج الخامة عن الأرضية.
+          يتمدد فرش «جدار إلى جدار» تلقائياً ليملأ كامل حدود الأرضية دون فراغات. انقر على أي علامة (+) على الأضلاع لإضافة زاوية جديدة.
         </p>
+        <button
+          type="button"
+          onClick={onCoverFullFloor}
+          data-testid="cover-full-floor-btn"
+          className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-[var(--fp-gold)]/70 bg-amber-500/15 py-2 text-xs font-bold text-[var(--fp-gold)] hover:bg-amber-500/25"
+        >
+          تغطية كامل الأرضية (جدار إلى جدار)
+        </button>
+        {isTracingPoly ? (
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={onFinishTracingPoly}
+              className="rounded-lg bg-[#10B981] py-1.5 text-[11px] font-bold text-[#080F1D]"
+            >
+              إنهاء وتطبيق ({tracingPointsCount})
+            </button>
+            <button
+              type="button"
+              onClick={onCancelTracingPoly}
+              className="rounded-lg border border-[var(--fp-border)] py-1.5 text-[11px] font-semibold hover:bg-slate-500/10"
+            >
+              إلغاء الرسم
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={onStartTracingPoly}
+            data-testid="start-trace-poly-btn"
+            className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-[var(--fp-cyan)]/50 bg-sky-500/10 py-1.5 text-[11px] font-semibold text-[var(--fp-cyan)] hover:bg-sky-500/20"
+          >
+            تحديد الأرضية بالنقر (رسم جديد)
+          </button>
+        )}
         <div className="grid grid-cols-2 gap-1.5">
           <button
             type="button"
@@ -784,8 +786,15 @@ export function StudioControls({
         onToggle={toggleGroup}
       >
         <p className="text-[11px] text-[var(--fp-muted)]">
-          فعّل أداة «ضبط المنظور» من شريط الأدوات لسحب المقابض الثمانية (4 زوايا زرقاء + 4 أضلاع ذهبية) لإسقاط Homography الحقيقي.
+          تضبط شبكة المنظور (8 مقابض) ميلان وحجم النقشة فقط، بينما يتمدد فرش «جدار إلى جدار» تلقائياً ليغطي كامل حدود الأرضية.
         </p>
+        <button
+          type="button"
+          onClick={onFitQuadToFloor}
+          className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-[var(--fp-cyan)]/50 bg-sky-500/10 py-1.5 text-[11px] font-semibold text-[var(--fp-cyan)] hover:bg-sky-500/20"
+        >
+          مواءمة المنظور مع حدود الأرضية
+        </button>
         <label className="block space-y-1">
           <div className="flex justify-between text-[11px]">
             <span className="text-[var(--fp-muted)]">حجم تكرار النقشة (m)</span>

@@ -72,6 +72,150 @@ export function applyHomography(H: Matrix3x3, p: Point2D): Point2D {
   };
 }
 
+/** Computes the exact inverse of a 3x3 projective homography matrix. */
+export function invertHomography(H: Matrix3x3): Matrix3x3 | null {
+  const [a, b, c, d, e, f, g, h, i] = H;
+  const A = e * i - f * h;
+  const B = -(d * i - f * g);
+  const C = d * h - e * g;
+  const D = -(b * i - c * h);
+  const E = a * i - c * g;
+  const F = -(a * h - b * g);
+  const G = b * f - c * e;
+  const Hc = -(a * f - c * d);
+  const I = a * e - b * d;
+  const det = a * A + b * B + c * C;
+  if (Math.abs(det) < 1e-12) return null;
+  const invDet = 1 / det;
+  return [
+    A * invDet, D * invDet, G * invDet,
+    B * invDet, E * invDet, Hc * invDet,
+    C * invDet, F * invDet, I * invDet,
+  ];
+}
+
+export interface ExpandedUvBounds {
+  uMin: number;
+  uMax: number;
+  vMin: number;
+  vMax: number;
+}
+
+/**
+ * Computes normalized UV bounds [uMin..uMax, vMin..vMax] extending past [0, 1]
+ * so a repeating wall-to-wall floor texture covers 100% of floorPoly while
+ * avoiding projective horizon singularities (H[6]*x + H[7]*y + H[8] <= 0.12).
+ */
+export function computeExpandedUvBounds(
+  H: Matrix3x3,
+  poly: Point2D[],
+  texW: number,
+  texH: number,
+  maxExpand = 3.0,
+): ExpandedUvBounds {
+  const fallback: ExpandedUvBounds = { uMin: 0, uMax: 1, vMin: 0, vMax: 1 };
+  const Hinv = invertHomography(H);
+  if (!Hinv || poly.length < 3 || texW <= 0 || texH <= 0) return fallback;
+
+  let uMin = 0;
+  let uMax = 1;
+  let vMin = 0;
+  let vMax = 1;
+
+  for (const pt of poly) {
+    const denom = Hinv[6] * pt.x + Hinv[7] * pt.y + Hinv[8];
+    if (Math.abs(denom) < 1e-6) continue;
+    const sx = (Hinv[0] * pt.x + Hinv[1] * pt.y + Hinv[2]) / denom;
+    const sy = (Hinv[3] * pt.x + Hinv[4] * pt.y + Hinv[5]) / denom;
+    const u = sx / texW;
+    const v = sy / texH;
+    if (!Number.isFinite(u) || !Number.isFinite(v)) continue;
+    if (u < uMin) uMin = u;
+    if (u > uMax) uMax = u;
+    if (v < vMin) vMin = v;
+    if (v > vMax) vMax = v;
+  }
+
+  // Clamp expansion so pathological polygons can never hang triangle rasterization
+  uMin = Math.max(-maxExpand, uMin - 0.08);
+  uMax = Math.min(1 + maxExpand, uMax + 0.08);
+  vMin = Math.max(-maxExpand, vMin - 0.05);
+  vMax = Math.min(1 + maxExpand, vMax + 0.08);
+
+  // Pull vMin toward 0 until the forward homography stays safely in front of the horizon
+  const minW = 0.14;
+  const checkCornersSafe = (u0: number, u1: number, v0: number, v1: number) => {
+    const corners: [number, number][] = [
+      [u0, v0],
+      [u1, v0],
+      [u0, v1],
+      [u1, v1],
+    ];
+    for (const [uc, vc] of corners) {
+      const w = H[6] * (uc * texW) + H[7] * (vc * texH) + H[8];
+      if (w < minW) return false;
+    }
+    return true;
+  };
+
+  let guard = 0;
+  while (vMin < 0 && !checkCornersSafe(uMin, uMax, vMin, vMax) && guard < 40) {
+    vMin = vMin * 0.72;
+    if (Math.abs(vMin) < 0.02) vMin = 0;
+    guard++;
+  }
+  guard = 0;
+  while (uMin < 0 && !checkCornersSafe(uMin, uMax, vMin, vMax) && guard < 30) {
+    uMin = uMin * 0.78;
+    if (Math.abs(uMin) < 0.02) uMin = 0;
+    guard++;
+  }
+  guard = 0;
+  while (uMax > 1 && !checkCornersSafe(uMin, uMax, vMin, vMax) && guard < 30) {
+    uMax = 1 + (uMax - 1) * 0.78;
+    if (Math.abs(uMax - 1) < 0.02) uMax = 1;
+    guard++;
+  }
+
+  return { uMin, uMax, vMin, vMax };
+}
+
+/** Finds the closest edge segment of a closed polygon to a scene point. */
+export function findClosestPolygonEdge(
+  poly: Point2D[],
+  pt: Point2D,
+): { edgeIndex: number; point: Point2D; distance: number } {
+  let bestIdx = 0;
+  let bestDist = Infinity;
+  let bestPt: Point2D = { ...pt };
+
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % poly.length];
+    const vx = b.x - a.x;
+    const vy = b.y - a.y;
+    const lenSq = vx * vx + vy * vy || 1;
+    const t = Math.max(0.05, Math.min(0.95, ((pt.x - a.x) * vx + (pt.y - a.y) * vy) / lenSq));
+    const proj = { x: a.x + vx * t, y: a.y + vy * t };
+    const dist = Math.hypot(pt.x - proj.x, pt.y - proj.y);
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestIdx = i;
+      bestPt = { x: Math.round(proj.x), y: Math.round(proj.y) };
+    }
+  }
+  return { edgeIndex: bestIdx, point: bestPt, distance: bestDist };
+}
+
+/** Inserts a new vertex on the closest edge segment of a closed polygon. */
+export function insertPointOnClosestEdge(poly: Point2D[], pt: Point2D): Point2D[] {
+  if (poly.length < 2) return [...poly, { x: Math.round(pt.x), y: Math.round(pt.y) }];
+  const { edgeIndex } = findClosestPolygonEdge(poly, pt);
+  const next = [...poly];
+  next.splice(edgeIndex + 1, 0, { x: Math.round(pt.x), y: Math.round(pt.y) });
+  return next;
+}
+
 export function polygonSignedArea(poly: Point2D[]): number {
   if (poly.length < 3) return 0;
   let sum = 0;

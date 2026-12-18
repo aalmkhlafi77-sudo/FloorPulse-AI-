@@ -6,6 +6,7 @@ import { calculateProjectCutting, parseStrictNumber } from '../engines/cutting/c
 import { calculatePricing } from '../engines/pricing/pricingEngine';
 import { FLOORING_SYSTEM_LABELS } from '../engines/flooring/flooringSystemsEngine';
 import { formatArea, formatCurrency, formatDateEn, generateQuoteNumber, uid } from '../utils/format';
+import { EnglishNumberInput } from '../components/common/EnglishInputs';
 
 interface ProjectsPageProps {
   store: FloorPulseStore;
@@ -192,7 +193,7 @@ export function ProjectsPage({ store }: ProjectsPageProps) {
             </label>
             <label className="space-y-1">
               <span className="text-[11px] font-semibold text-[var(--fp-muted)]">صلاحية العرض (يوم)</span>
-              <input type="number" lang="en-US" dir="ltr" inputMode="numeric" min="1" max="365" value={validityDays} onChange={(e) => setValidityDays(e.target.value)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num" />
+              <EnglishNumberInput integer value={validityDays} onValueChange={setValidityDays} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num" />
             </label>
             <label className="space-y-1 lg:col-span-2">
               <span className="text-[11px] font-semibold text-[var(--fp-muted)]">شروط الدفع</span>

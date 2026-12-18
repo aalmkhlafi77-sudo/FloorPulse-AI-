@@ -3,6 +3,7 @@ import { SCENE_CANVAS_HEIGHT, SCENE_CANVAS_WIDTH } from '../../data/seed';
 import {
   applyHomography,
   clampHandlePoint,
+  computeExpandedUvBounds,
   computeHomography,
   getFitScale,
   getPerspectiveHandles,
@@ -24,6 +25,7 @@ export interface RenderOptions {
   panX: number;
   panY: number;
   hoveredHandle?: { type: 'poly' | 'quad'; index: number } | null;
+  tracingPoly?: Point2D[] | null;
 }
 
 /**
@@ -66,12 +68,24 @@ function buildFlatTextureCanvas(
   const tileW_M = Math.max(0.2, layer.tileWidthM ?? tileM);
   const pxPerM_X = outW / Math.max(1, roomWidthM);
   const pxPerM_Y = outH / Math.max(1, roomLengthM);
-  const tileW = Math.max(32, pxPerM_X * tileW_M);
-  const tileH = Math.max(32, pxPerM_Y * tileM);
+  let tileW = Math.max(32, pxPerM_X * tileW_M);
+  let tileH = Math.max(32, pxPerM_Y * tileM);
+
+  // Snap repeat count to an integer (even for alternating tile grids) when unrotated
+  // so CanvasPattern repeats seamlessly across expanded wall-to-wall floors.
+  if (layer.layingMode !== 'center_rug' && layer.rotationDeg === 0 && layer.skewX === 0) {
+    const rawCols = Math.max(1, Math.round(outW / tileW));
+    const rawRows = Math.max(1, Math.round(outH / tileH));
+    const needsEven = layer.layingMode === 'tiles_grid' && (layer.tilePattern ?? 'quarter_turn') !== 'monolithic';
+    const cols = needsEven ? Math.max(2, rawCols % 2 === 0 ? rawCols : rawCols + 1) : rawCols;
+    const rows = needsEven ? Math.max(2, rawRows % 2 === 0 ? rawRows : rawRows + 1) : rawRows;
+    tileW = outW / cols;
+    tileH = outH / rows;
+  }
 
   const patCanvas = document.createElement('canvas');
-  patCanvas.width = Math.round(tileW);
-  patCanvas.height = Math.round(tileH);
+  patCanvas.width = Math.max(16, Math.round(tileW));
+  patCanvas.height = Math.max(16, Math.round(tileH));
   const pCtx = patCanvas.getContext('2d');
   if (!pCtx) return null;
   pCtx.drawImage(texImg, 0, 0, patCanvas.width, patCanvas.height);
@@ -206,6 +220,7 @@ function drawTexturedTriangle(
   img: HTMLCanvasElement,
   p0: Point2D, p1: Point2D, p2: Point2D,
   uv0: Point2D, uv1: Point2D, uv2: Point2D,
+  repeatPattern?: CanvasPattern | null,
 ) {
   const det =
     uv0.x * (uv1.y - uv2.y) +
@@ -213,14 +228,14 @@ function drawTexturedTriangle(
     uv2.x * (uv0.y - uv1.y);
   if (Math.abs(det) < 1e-6) return;
 
-  // Slightly expand clip triangle outward (~0.8px) from centroid to eliminate hairline seams
+  // Slightly expand clip triangle outward (~0.9px) from centroid to eliminate hairline seams
   const cx = (p0.x + p1.x + p2.x) / 3;
   const cy = (p0.y + p1.y + p2.y) / 3;
   const expand = (p: Point2D) => {
     const dx = p.x - cx;
     const dy = p.y - cy;
     const len = Math.hypot(dx, dy) || 1;
-    return { x: p.x + (dx / len) * 0.8, y: p.y + (dy / len) * 0.8 };
+    return { x: p.x + (dx / len) * 0.9, y: p.y + (dy / len) * 0.9 };
   };
   const ep0 = expand(p0);
   const ep1 = expand(p1);
@@ -252,7 +267,16 @@ function drawTexturedTriangle(
   ctx.clip();
 
   ctx.transform(a, b, c, d, e, f);
-  ctx.drawImage(img, 0, 0);
+  if (repeatPattern) {
+    const minU = Math.min(uv0.x, uv1.x, uv2.x) - 6;
+    const maxU = Math.max(uv0.x, uv1.x, uv2.x) + 6;
+    const minV = Math.min(uv0.y, uv1.y, uv2.y) - 6;
+    const maxV = Math.max(uv0.y, uv1.y, uv2.y) + 6;
+    ctx.fillStyle = repeatPattern;
+    ctx.fillRect(minU, minV, maxU - minU, maxV - minV);
+  } else {
+    ctx.drawImage(img, 0, 0);
+  }
   ctx.restore();
 }
 
@@ -302,22 +326,28 @@ function drawPerspectiveLayer(
   ctx.globalAlpha = layer.opacity;
   ctx.globalCompositeOperation = layer.blendMode;
 
-  const gridCols = 14;
-  const gridRows = 14;
+  const shouldExpandSeamless = layer.layingMode !== 'center_rug';
+  const uvBounds = shouldExpandSeamless
+    ? computeExpandedUvBounds(H, floorPoly, flat.width, flat.height)
+    : { uMin: 0, uMax: 1, vMin: 0, vMax: 1 };
+  const repeatPattern = shouldExpandSeamless ? ctx.createPattern(flat, 'repeat') : null;
+
+  const spanU = uvBounds.uMax - uvBounds.uMin;
+  const spanV = uvBounds.vMax - uvBounds.vMin;
+  const gridCols = shouldExpandSeamless ? Math.min(24, Math.max(14, Math.ceil(spanU * 10))) : 14;
+  const gridRows = shouldExpandSeamless ? Math.min(24, Math.max(14, Math.ceil(spanV * 10))) : 14;
   const pts: Point2D[][] = [];
   const uvs: Point2D[][] = [];
 
   for (let r = 0; r <= gridRows; r++) {
-    const v = r / gridRows;
+    const v = uvBounds.vMin + (r / gridRows) * spanV;
     pts[r] = [];
     uvs[r] = [];
     for (let c = 0; c <= gridCols; c++) {
-      const u = c / gridCols;
+      const u = uvBounds.uMin + (c / gridCols) * spanU;
       const sx = u * flat.width;
       const sy = v * flat.height;
-      // Slightly expand edge cells by 0.6px to prevent anti-aliased hairline seams
-      const projected = applyHomography(H, { x: sx, y: sy });
-      pts[r][c] = projected;
+      pts[r][c] = applyHomography(H, { x: sx, y: sy });
       uvs[r][c] = { x: sx, y: sy };
     }
   }
@@ -333,8 +363,8 @@ function drawPerspectiveLayer(
       const u11 = uvs[r + 1][c + 1];
       const u01 = uvs[r + 1][c];
 
-      drawTexturedTriangle(ctx, flat, p00, p10, p11, u00, u10, u11);
-      drawTexturedTriangle(ctx, flat, p00, p11, p01, u00, u11, u01);
+      drawTexturedTriangle(ctx, flat, p00, p10, p11, u00, u10, u11, repeatPattern);
+      drawTexturedTriangle(ctx, flat, p00, p11, p01, u00, u11, u01, repeatPattern);
     }
   }
 
@@ -463,6 +493,42 @@ function drawEditingOverlays(
 
   if (options.activeTool === 'poly') {
     ctx.save();
+    const tracing = options.tracingPoly;
+    if (tracing) {
+      if (tracing.length > 0) {
+        ctx.strokeStyle = '#F5C451';
+        ctx.lineWidth = 3 * invZ;
+        ctx.setLineDash([8 * invZ, 5 * invZ]);
+        ctx.beginPath();
+        tracing.forEach((pt, i) => {
+          if (i === 0) ctx.moveTo(pt.x, pt.y);
+          else ctx.lineTo(pt.x, pt.y);
+        });
+        if (tracing.length >= 3) ctx.closePath();
+        ctx.stroke();
+        ctx.setLineDash([]);
+        if (tracing.length >= 3) {
+          ctx.fillStyle = 'rgba(245, 196, 81, 0.16)';
+          ctx.fill();
+        }
+        tracing.forEach((pt, idx) => {
+          ctx.fillStyle = idx === 0 ? '#10B981' : '#F5C451';
+          ctx.strokeStyle = '#080F1D';
+          ctx.lineWidth = 2.4 * invZ;
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, 10 * invZ, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#080F1D';
+          ctx.font = `700 ${Math.round(10 * invZ)}px IBM Plex Mono, monospace`;
+          ctx.textAlign = 'center';
+          ctx.fillText(String(idx + 1), pt.x, pt.y + 3.5 * invZ);
+        });
+      }
+      ctx.restore();
+      return;
+    }
+
     ctx.strokeStyle = '#38BDF8';
     ctx.lineWidth = 3 * invZ;
     ctx.beginPath();
@@ -476,15 +542,39 @@ function drawEditingOverlays(
     ctx.fillStyle = 'rgba(56, 189, 248, 0.14)';
     ctx.fill();
 
+    // Subtle edge-midpoint "+" handles showing users they can click any edge to insert a corner
+    state.floorPoly.forEach((pt, idx) => {
+      const next = state.floorPoly[(idx + 1) % state.floorPoly.length];
+      const segLen = Math.hypot(next.x - pt.x, next.y - pt.y);
+      if (segLen < 60) return;
+      const mx = (pt.x + next.x) / 2;
+      const my = (pt.y + next.y) / 2;
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.85)';
+      ctx.strokeStyle = '#080F1D';
+      ctx.lineWidth = 1.6 * invZ;
+      ctx.beginPath();
+      ctx.arc(mx, my, 6.5 * invZ, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#080F1D';
+      ctx.font = `800 ${Math.round(10 * invZ)}px IBM Plex Mono, monospace`;
+      ctx.textAlign = 'center';
+      ctx.fillText('+', mx, my + 3.5 * invZ);
+    });
+
     state.floorPoly.forEach((pt, idx) => {
       const hovered = options.hoveredHandle?.type === 'poly' && options.hoveredHandle.index === idx;
       ctx.fillStyle = hovered ? '#FFFFFF' : '#F5C451';
       ctx.strokeStyle = '#080F1D';
       ctx.lineWidth = 2.5 * invZ;
       ctx.beginPath();
-      ctx.arc(pt.x, pt.y, (hovered ? 12 : 9.5) * invZ, 0, Math.PI * 2);
+      ctx.arc(pt.x, pt.y, (hovered ? 12.5 : 10) * invZ, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
+      ctx.fillStyle = '#080F1D';
+      ctx.font = `700 ${Math.round(9.5 * invZ)}px IBM Plex Mono, monospace`;
+      ctx.textAlign = 'center';
+      ctx.fillText(String(idx + 1), pt.x, pt.y + 3.2 * invZ);
     });
     ctx.restore();
   }
