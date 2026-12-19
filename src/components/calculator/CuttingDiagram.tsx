@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
-import { ZoomIn, ZoomOut, LayoutList, Map as MapIcon } from 'lucide-react';
-import { CutStripPiece, ProjectCuttingSummary } from '../../types';
+import { ZoomIn, ZoomOut, LayoutList, Map as MapIcon, AlertTriangle } from 'lucide-react';
+import { CutStripPiece, ProjectCuttingSummary, RollPackEntry } from '../../types';
 import { formatArea, formatNum } from '../../utils/format';
 
 interface CuttingDiagramProps {
@@ -17,13 +17,44 @@ const ROOM_COLORS = [
   { fill: '#0F766E', stroke: '#5EEAD4' },
 ];
 
+function computePieceCutoutBox(piece: CutStripPiece) {
+  if (!piece.isLShapeCutout || piece.cutoutLengthM <= 0 || piece.cutoutWidthM <= 0) {
+    return null;
+  }
+  const instLen = piece.installedLengthM ?? piece.cutLengthM;
+  const offRun =
+    piece.cutoutOffsetRunM !== undefined
+      ? piece.cutoutOffsetRunM
+      : Math.max(0, instLen - piece.cutoutLengthM);
+  const offSpan =
+    piece.cutoutOffsetSpanM !== undefined
+      ? piece.cutoutOffsetSpanM
+      : Math.max(0, piece.usedWidthM - piece.cutoutWidthM);
+  return {
+    offRun,
+    offSpan,
+    len: piece.cutoutLengthM,
+    wid: piece.cutoutWidthM,
+  };
+}
+
 /**
  * Scrollable & zoomable SVG cutting layout diagram.
- * Supports both per-strip breakdown and physical 2D roll strip packing map.
+ * Supports both per-strip breakdown and physical 2D roll strip packing map,
+ * showing exact L-cutouts across seams, cutting allowance, pattern extra,
+ * alignment waste, roll offsets, and remaining tail length.
  */
 export function CuttingDiagram({ summary, rollLengthM = 25 }: CuttingDiagramProps) {
   const [scale, setScale] = useState(1);
   const [viewMode, setViewMode] = useState<'strips' | 'rolls'>('strips');
+
+  const rollPackByNum = useMemo(() => {
+    const map = new Map<number, RollPackEntry>();
+    for (const rp of summary.rollPacks ?? []) {
+      map.set(rp.rollNumber, rp);
+    }
+    return map;
+  }, [summary.rollPacks]);
 
   const rollGroups = useMemo(() => {
     const map = new Map<number, CutStripPiece[]>();
@@ -46,28 +77,35 @@ export function CuttingDiagram({ summary, rollLengthM = 25 }: CuttingDiagramProp
   const maxLen = Math.max(4, ...summary.allPieces.map((p) => p.cutLengthM));
   const pxPerM = Math.min(82, Math.max(38, 660 / maxLen)) * scale;
   const labelGutter = 18;
-  const rowH = 54;
-  const rowGap = 14;
+  const rowH = 58;
+  const rowGap = 16;
   const headerPad = 36;
   const maxRollW = Math.max(...summary.allPieces.map((p) => p.rollWidthM));
-  const svgW = Math.max(760, Math.round(maxLen * pxPerM + labelGutter * 2 + 120));
+  const svgW = Math.max(760, Math.round(maxLen * pxPerM + labelGutter * 2 + 160));
   const svgH = Math.max(180, headerPad + summary.allPieces.length * (rowH + rowGap) + 24);
+
+  // 2D Roll map metrics
+  const maxRollDisplayLen = Math.max(
+    rollLengthM,
+    ...rollGroups.map(([rollNum, items]) => {
+      const pack = rollPackByNum.get(rollNum);
+      const nominalLen = pack?.rollLengthM ?? items[0]?.rollLengthM ?? rollLengthM;
+      const maxEnd = Math.max(...items.map((p) => p.rollEndOffsetM ?? 0), items.reduce((s, p) => s + p.cutLengthM, 0));
+      return Math.max(nominalLen, maxEnd);
+    }),
+  );
+  const rollPxPerM = Math.min(54, Math.max(18, 720 / Math.max(4, maxRollDisplayLen))) * scale;
+  const rollBandH = 78;
+  const rollGap = 28;
+  const rollSvgW = Math.max(780, Math.round(maxRollDisplayLen * rollPxPerM + labelGutter * 2 + 80));
+  const rollSvgH = Math.max(180, headerPad + rollGroups.length * (rollBandH + rollGap) + 28);
 
   const roomColorMap = new Map<string, { fill: string; stroke: string }>();
   summary.rooms.forEach((r, idx) => {
     roomColorMap.set(r.roomId, ROOM_COLORS[idx % ROOM_COLORS.length]);
   });
 
-  // 2D Roll map metrics
-  const maxRollUsedLen = Math.max(
-    rollLengthM,
-    ...rollGroups.map(([, items]) => items.reduce((s, p) => s + p.cutLengthM, 0)),
-  );
-  const rollPxPerM = Math.min(54, Math.max(18, 720 / Math.max(4, maxRollUsedLen))) * scale;
-  const rollBandH = 74;
-  const rollGap = 24;
-  const rollSvgW = Math.max(760, Math.round(maxRollUsedLen * rollPxPerM + labelGutter * 2 + 80));
-  const rollSvgH = Math.max(180, headerPad + rollGroups.length * (rollBandH + rollGap) + 28);
+  const hasPatternFieldCheck = summary.allPieces.some((p) => p.patternMatchStatus === 'needs_field_check');
 
   return (
     <div className="space-y-2.5" data-testid="cutting-diagram-container">
@@ -99,7 +137,15 @@ export function CuttingDiagram({ summary, rollLengthM = 25 }: CuttingDiagramProp
           <div className="flex flex-wrap items-center gap-3 text-[var(--fp-muted)]">
             <span className="flex items-center gap-1.5">
               <span className="inline-block h-3 w-3 rounded-sm bg-[#0E7490] border border-[#38BDF8]" />
-              صافي
+              طول مُركّب
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="inline-block h-3 w-3 rounded-sm bg-amber-400/45 border border-amber-400" />
+              سماحية قص
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="inline-block h-3 w-3 rounded-sm bg-purple-500/45 border border-purple-400" />
+              زيادة نقشة
             </span>
             <span className="flex items-center gap-1.5">
               <span className="inline-block h-3 w-3 rounded-sm bg-slate-500/35 border border-dashed border-amber-400" />
@@ -113,6 +159,15 @@ export function CuttingDiagram({ summary, rollLengthM = 25 }: CuttingDiagramProp
         </div>
 
         <div className="flex items-center gap-1.5">
+          {hasPatternFieldCheck && (
+            <span
+              data-testid="pattern-field-check-badge"
+              className="inline-flex items-center gap-1 rounded-md border border-amber-400/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-300"
+            >
+              <AlertTriangle className="h-3 w-3" />
+              مطابقة النقشة تحتاج تحققًا ميدانيًا
+            </span>
+          )}
           <span className="text-[var(--fp-muted)] font-num">{summary.allPieces.length} شريحة</span>
           <button
             type="button"
@@ -153,7 +208,7 @@ export function CuttingDiagram({ summary, rollLengthM = 25 }: CuttingDiagramProp
                 <line x1="0" y1="0" x2="0" y2="8" stroke="rgba(245,196,81,0.35)" strokeWidth="2" />
               </pattern>
               <pattern id="cutoutHatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)">
-                <line x1="0" y1="0" x2="0" y2="8" stroke="rgba(239,68,68,0.55)" strokeWidth="2" />
+                <line x1="0" y1="0" x2="0" y2="8" stroke="rgba(239,68,68,0.65)" strokeWidth="2" />
               </pattern>
             </defs>
 
@@ -175,17 +230,27 @@ export function CuttingDiagram({ summary, rollLengthM = 25 }: CuttingDiagramProp
               const usedH = Math.max(8, rowH * usedRatio);
               const remH = Math.max(0, rowH - usedH);
 
-              const cutW =
-                piece.isLShapeCutout && piece.cutoutLengthM > 0
-                  ? Math.min(stripW, piece.cutoutLengthM * pxPerM)
-                  : 0;
-              const cutH =
-                piece.isLShapeCutout && piece.cutoutWidthM > 0 && piece.rollWidthM > 0
-                  ? Math.min(usedH, (piece.cutoutWidthM / piece.rollWidthM) * rowH)
-                  : 0;
+              const instLen = Math.min(piece.cutLengthM, piece.installedLengthM ?? piece.cutLengthM);
+              const allowLen = Math.max(0, piece.allowanceLengthM ?? 0);
+              const patExtraLen = Math.max(0, piece.patternMatchExtraM ?? Math.max(0, piece.cutLengthM - instLen - allowLen));
+
+              const instW = Math.max(0, Math.min(stripW, instLen * pxPerM));
+              const allowW = Math.max(0, Math.min(stripW - instW, allowLen * pxPerM));
+              const patExtraW = Math.max(0, Math.min(stripW - instW - allowW, patExtraLen * pxPerM));
+
+              const cutout = computePieceCutoutBox(piece);
+              const cutX = cutout ? labelGutter + cutout.offRun * pxPerM : 0;
+              const cutY = cutout ? y + (cutout.offSpan / Math.max(0.01, piece.rollWidthM)) * rowH : 0;
+              const cutW = cutout ? Math.max(2, Math.min(stripW, cutout.len * pxPerM)) : 0;
+              const cutH = cutout ? Math.max(2, Math.min(usedH, (cutout.wid / Math.max(0.01, piece.rollWidthM)) * rowH)) : 0;
+
+              const isNarrowStrip = stripW < 250;
+              const textAnchorX = isNarrowStrip ? labelGutter + stripW + 10 : labelGutter + 10;
+              const statsX = Math.max(labelGutter + stripW + 12, labelGutter + maxLen * pxPerM + 16);
 
               return (
                 <g key={piece.pieceId} data-testid={`cut-piece-${idx}`}>
+                  {/* Full roll-width backing (remnant width hatched) */}
                   <rect
                     x={labelGutter}
                     y={y}
@@ -198,10 +263,11 @@ export function CuttingDiagram({ summary, rollLengthM = 25 }: CuttingDiagramProp
                     strokeWidth="1"
                   />
 
+                  {/* Installed length band */}
                   <rect
                     x={labelGutter}
                     y={y}
-                    width={stripW}
+                    width={Math.max(instW, stripW - allowW - patExtraW)}
                     height={usedH}
                     rx="3"
                     fill={colors.fill}
@@ -209,45 +275,77 @@ export function CuttingDiagram({ summary, rollLengthM = 25 }: CuttingDiagramProp
                     strokeWidth="1.5"
                   />
 
-                  {cutW > 0 && cutH > 0 && (
+                  {/* Cutting allowance segment */}
+                  {allowW > 0.5 && (
                     <rect
-                      x={labelGutter + stripW - cutW}
-                      y={y + usedH - cutH}
+                      x={labelGutter + instW}
+                      y={y}
+                      width={allowW}
+                      height={usedH}
+                      fill="rgba(245,196,81,0.42)"
+                      stroke="#F5C451"
+                      strokeWidth="1"
+                    />
+                  )}
+
+                  {/* Pattern repeat rounding extra segment */}
+                  {patExtraW > 0.5 && (
+                    <rect
+                      x={labelGutter + instW + allowW}
+                      y={y}
+                      width={patExtraW}
+                      height={usedH}
+                      fill="rgba(168,85,247,0.42)"
+                      stroke="#C084FC"
+                      strokeWidth="1"
+                    />
+                  )}
+
+                  {/* Exact L-shape cutout polygon/rectangle */}
+                  {cutout && cutW > 0 && cutH > 0 && (
+                    <rect
+                      x={cutX}
+                      y={cutY}
                       width={cutW}
                       height={cutH}
                       fill="url(#cutoutHatch)"
                       stroke="#F87171"
                       strokeWidth="1.5"
+                      data-testid={`strip-cutout-${idx}`}
                     />
                   )}
 
                   <text
-                    x={labelGutter + 10}
-                    y={y + Math.min(usedH - 6, 22)}
+                    x={textAnchorX}
+                    y={y + Math.min(usedH - 6, 21)}
                     fill="#FFFFFF"
-                    fontSize="12"
+                    fontSize="11.5"
                     fontWeight="700"
                     fontFamily="Cairo, sans-serif"
                   >
-                    {piece.roomName} · #{piece.stripIndex}/{piece.totalStrips} (Roll {piece.rollNumber})
+                    {piece.roomName} · #{piece.stripIndex}/{piece.totalStrips} (Roll #{piece.rollNumber}
+                    {piece.rollStartOffsetM !== undefined && piece.rollEndOffsetM !== undefined
+                      ? ` @ ${formatNum(piece.rollStartOffsetM)}–${formatNum(piece.rollEndOffsetM)}m`
+                      : ''})
                   </text>
                   <text
-                    x={labelGutter + 10}
+                    x={textAnchorX}
                     y={y + Math.min(usedH - 6, 38)}
-                    fill="rgba(255,255,255,0.88)"
-                    fontSize="10"
+                    fill={isNarrowStrip ? '#CBD5E1' : 'rgba(255,255,255,0.9)'}
+                    fontSize="9.8"
                     fontFamily="IBM Plex Mono, monospace"
                   >
                     {formatNum(piece.cutLengthM)}m × {formatNum(piece.usedWidthM)}m
+                    {allowLen > 0 ? ` | +allow ${formatNum(allowLen)}m` : ''}
+                    {patExtraLen > 0 ? ` | +rep ${formatNum(patExtraLen)}m` : ''}
                     {piece.remnantWidthM > 0 ? ` | rem ${formatNum(piece.remnantWidthM)}m` : ''}
                     {piece.isRotated ? ' | ROT ↔' : ' | PILE ↑'}
-                    {piece.totalStrips > 1 ? ' | SEAM' : ''}
-                    {cutW > 0 ? ` | L-cut ${formatNum(piece.cutoutLengthM)}×${formatNum(piece.cutoutWidthM)}m` : ''}
+                    {cutout ? ` | L-cut ${formatNum(cutout.len)}×${formatNum(cutout.wid)}m` : ''}
                   </text>
 
                   <text
-                    x={labelGutter + stripW + 10}
-                    y={y + 22}
+                    x={statsX}
+                    y={y + 21}
                     fill="#38BDF8"
                     fontSize="10.5"
                     fontWeight="600"
@@ -256,9 +354,9 @@ export function CuttingDiagram({ summary, rollLengthM = 25 }: CuttingDiagramProp
                     Net {formatArea(piece.netAreaM2)}
                   </text>
                   <text
-                    x={labelGutter + stripW + 10}
-                    y={y + 38}
-                    fill={remH > 0 || cutW > 0 ? '#F5C451' : '#64748B'}
+                    x={statsX}
+                    y={y + 37}
+                    fill={remH > 0 || cutout || allowLen > 0 || patExtraLen > 0 ? '#F5C451' : '#64748B'}
                     fontSize="10"
                     fontFamily="IBM Plex Mono, monospace"
                   >
@@ -282,10 +380,13 @@ export function CuttingDiagram({ summary, rollLengthM = 25 }: CuttingDiagramProp
               <pattern id="rollTailHatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
                 <line x1="0" y1="0" x2="0" y2="8" stroke="rgba(148,163,184,0.28)" strokeWidth="2" />
               </pattern>
+              <pattern id="rollCutoutHatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)">
+                <line x1="0" y1="0" x2="0" y2="8" stroke="rgba(239,68,68,0.65)" strokeWidth="2" />
+              </pattern>
             </defs>
 
             {/* Ruler */}
-            {Array.from({ length: Math.ceil(maxRollUsedLen / 5) + 1 }).map((_, idx) => {
+            {Array.from({ length: Math.ceil(maxRollDisplayLen / 5) + 1 }).map((_, idx) => {
               const m = idx * 5;
               const x = labelGutter + m * rollPxPerM;
               return (
@@ -300,22 +401,30 @@ export function CuttingDiagram({ summary, rollLengthM = 25 }: CuttingDiagramProp
 
             {rollGroups.map(([rollNum, items], rIdx) => {
               const y = headerPad + rIdx * (rollBandH + rollGap);
-              const rollFullW = maxRollUsedLen * rollPxPerM;
-              const usedLen = items.reduce((s, p) => s + p.cutLengthM, 0);
-              const remLen = Math.max(0, maxRollUsedLen - usedLen);
-              let cursorX = labelGutter;
+              const pack = rollPackByNum.get(rollNum);
+              const thisRollLen = pack?.rollLengthM ?? items[0]?.rollLengthM ?? rollLengthM;
+              const rollFullW = thisRollLen * rollPxPerM;
+              const usedLen =
+                pack?.usedLengthM ??
+                Math.max(...items.map((p) => p.rollEndOffsetM ?? 0), items.reduce((s, p) => s + p.cutLengthM, 0));
+              const remLen = pack?.tailLengthM ?? Math.max(0, thisRollLen - usedLen);
+              const matLabel = pack?.materialName ?? items[0]?.materialName;
+              const lotLabel = pack?.lotNumber ?? items[0]?.lotNumber;
+              let fallbackCursorM = 0;
 
               return (
-                <g key={rollNum}>
+                <g key={rollNum} data-testid={`roll-pack-${rollNum}`}>
                   <text
                     x={labelGutter}
-                    y={y - 6}
+                    y={y - 7}
                     fill="#F5C451"
                     fontSize="11"
                     fontWeight="700"
                     fontFamily="IBM Plex Mono, monospace"
                   >
-                    ROLL #{rollNum} — Used {formatNum(usedLen)}m / {formatNum(maxRollUsedLen)}m ({remLen > 0 ? `tail ${formatNum(remLen)}m` : 'FULL'})
+                    ROLL #{rollNum} — Used {formatNum(usedLen)}m / {formatNum(thisRollLen)}m ({remLen > 0 ? `tail ${formatNum(remLen)}m` : 'FULL'})
+                    {matLabel ? ` · ${matLabel}` : ''}
+                    {lotLabel ? ` [LOT ${lotLabel}]` : ''}
                   </text>
                   <rect
                     x={labelGutter}
@@ -329,24 +438,86 @@ export function CuttingDiagram({ summary, rollLengthM = 25 }: CuttingDiagramProp
                   />
 
                   {items.map((piece, pIdx) => {
-                    const segW = Math.max(12, piece.cutLengthM * rollPxPerM);
+                    const startM = piece.rollStartOffsetM ?? fallbackCursorM;
+                    fallbackCursorM = startM + piece.cutLengthM;
+                    const segX = labelGutter + startM * rollPxPerM;
+                    const segW = Math.max(10, piece.cutLengthM * rollPxPerM);
                     const colors = roomColorMap.get(piece.roomId) ?? ROOM_COLORS[0];
                     const usedRatio = piece.rollWidthM > 0 ? piece.usedWidthM / piece.rollWidthM : 1;
                     const segH = Math.max(12, rollBandH * usedRatio);
-                    const segX = cursorX;
-                    cursorX += segW;
+
+                    const instLen = Math.min(piece.cutLengthM, piece.installedLengthM ?? piece.cutLengthM);
+                    const allowLen = Math.max(0, piece.allowanceLengthM ?? 0);
+                    const patExtraLen = Math.max(0, piece.patternMatchExtraM ?? Math.max(0, piece.cutLengthM - instLen - allowLen));
+
+                    const instW = Math.max(0, Math.min(segW, instLen * rollPxPerM));
+                    const allowW = Math.max(0, Math.min(segW - instW, allowLen * rollPxPerM));
+                    const patExtraW = Math.max(0, Math.min(segW - instW - allowW, patExtraLen * rollPxPerM));
+
+                    const alignW = Math.max(0, (piece.patternAlignmentWasteM ?? 0) * rollPxPerM);
+                    const cutout = computePieceCutoutBox(piece);
+                    const cutX = cutout ? segX + cutout.offRun * rollPxPerM : 0;
+                    const cutY = cutout ? y + (cutout.offSpan / Math.max(0.01, piece.rollWidthM)) * rollBandH : 0;
+                    const cutW = cutout ? Math.max(2, Math.min(segW, cutout.len * rollPxPerM)) : 0;
+                    const cutH = cutout ? Math.max(2, Math.min(segH, (cutout.wid / Math.max(0.01, piece.rollWidthM)) * rollBandH)) : 0;
 
                     return (
                       <g key={piece.pieceId}>
+                        {alignW > 1 && (
+                          <rect
+                            x={Math.max(labelGutter, segX - alignW)}
+                            y={y}
+                            width={alignW}
+                            height={rollBandH}
+                            fill="rgba(168,85,247,0.32)"
+                            stroke="#C084FC"
+                            strokeWidth="1"
+                            strokeDasharray="2 2"
+                          />
+                        )}
                         <rect
                           x={segX}
                           y={y}
-                          width={segW}
+                          width={Math.max(instW, segW - allowW - patExtraW)}
                           height={segH}
                           fill={colors.fill}
                           stroke={colors.stroke}
                           strokeWidth="1.5"
                         />
+                        {allowW > 0.5 && (
+                          <rect
+                            x={segX + instW}
+                            y={y}
+                            width={allowW}
+                            height={segH}
+                            fill="rgba(245,196,81,0.42)"
+                            stroke="#F5C451"
+                            strokeWidth="1"
+                          />
+                        )}
+                        {patExtraW > 0.5 && (
+                          <rect
+                            x={segX + instW + allowW}
+                            y={y}
+                            width={patExtraW}
+                            height={segH}
+                            fill="rgba(168,85,247,0.42)"
+                            stroke="#C084FC"
+                            strokeWidth="1"
+                          />
+                        )}
+                        {cutout && cutW > 0 && cutH > 0 && (
+                          <rect
+                            x={cutX}
+                            y={cutY}
+                            width={cutW}
+                            height={cutH}
+                            fill="url(#rollCutoutHatch)"
+                            stroke="#F87171"
+                            strokeWidth="1.5"
+                            data-testid={`roll-cutout-${rollNum}-${pIdx}`}
+                          />
+                        )}
                         {pIdx > 0 && (
                           <line
                             x1={segX}
@@ -358,7 +529,7 @@ export function CuttingDiagram({ summary, rollLengthM = 25 }: CuttingDiagramProp
                             strokeDasharray="4 3"
                           />
                         )}
-                        {segW >= 54 && (
+                        {segW >= 46 && (
                           <>
                             <text
                               x={segX + 6}
@@ -373,12 +544,23 @@ export function CuttingDiagram({ summary, rollLengthM = 25 }: CuttingDiagramProp
                             <text
                               x={segX + 6}
                               y={y + 34}
-                              fill="rgba(255,255,255,0.88)"
+                              fill="rgba(255,255,255,0.9)"
                               fontSize="9"
                               fontFamily="IBM Plex Mono, monospace"
                             >
                               {formatNum(piece.cutLengthM)}×{formatNum(piece.usedWidthM)}m {piece.isRotated ? '↔' : '↑'}
                             </text>
+                            {segW >= 90 && (
+                              <text
+                                x={segX + 6}
+                                y={y + 49}
+                                fill="rgba(245,196,81,0.95)"
+                                fontSize="8.5"
+                                fontFamily="IBM Plex Mono, monospace"
+                              >
+                                {formatNum(startM)}–{formatNum(startM + piece.cutLengthM)}m
+                              </text>
+                            )}
                           </>
                         )}
                       </g>

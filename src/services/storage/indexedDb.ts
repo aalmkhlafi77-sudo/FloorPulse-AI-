@@ -213,4 +213,5 @@ export const STORAGE_KEYS = {
   customScenes: 'custom_scenes_v2',
   schedules: 'schedules_v2',
   studio: 'studio_v2',
+  gallery: 'gallery_v2',
 } as const;

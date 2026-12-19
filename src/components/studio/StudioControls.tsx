@@ -11,6 +11,7 @@ import {
   Lock,
   Unlock,
   Send,
+  Grid3X3,
 } from 'lucide-react';
 import {
   BlendModeOption,
@@ -23,7 +24,7 @@ import {
 } from '../../types';
 import { AccordionGroup } from './AccordionGroup';
 import { EnglishNumberInput } from '../common/EnglishInputs';
-import { formatArea } from '../../utils/format';
+import { formatArea, formatNum } from '../../utils/format';
 import { roomNetArea } from '../../engines/cutting/cuttingEngine';
 
 interface StudioControlsProps {
@@ -38,6 +39,8 @@ interface StudioControlsProps {
   onClearMask: () => void;
   onDeleteCustomScene: (id: string) => void;
   onApplyCatalog: (item: CatalogItem) => void;
+  onUploadCustomTexture: (e: ChangeEvent<HTMLInputElement>) => void;
+  onOpenRepeatPreview: () => void;
   onUpdateLayer: (patch: Partial<MaterialLayerConfig>, recordHistory?: boolean) => void;
   onUpdateDimensions: (patch: Partial<Pick<StudioState, 'roomShape' | 'roomLengthM' | 'roomWidthM' | 'cutLengthM' | 'cutWidthM'>>) => void;
   onAddPolyPoint: () => void;
@@ -86,6 +89,8 @@ export function StudioControls({
   onClearMask,
   onDeleteCustomScene,
   onApplyCatalog,
+  onUploadCustomTexture,
+  onOpenRepeatPreview,
   onUpdateLayer,
   onUpdateDimensions,
   onAddPolyPoint,
@@ -483,6 +488,26 @@ export function StudioControls({
             );
           })}
         </div>
+
+        <div className="grid grid-cols-1 gap-1.5 pt-1 border-t border-[var(--fp-border)]">
+          <label
+            data-testid="studio-upload-texture-btn"
+            className="flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-[var(--fp-border)] py-2 px-3 text-[11px] font-semibold text-[var(--fp-cyan)] hover:bg-sky-500/10"
+          >
+            <Upload className="h-3.5 w-3.5" />
+            <span>رفع صورة خامة مخصصة (PNG / JPG / WebP)</span>
+            <input type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={onUploadCustomTexture} />
+          </label>
+          <button
+            type="button"
+            data-testid="studio-flat-repeat-preview-btn"
+            onClick={onOpenRepeatPreview}
+            className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-[var(--fp-gold)]/55 bg-amber-500/10 py-1.5 text-[11px] font-bold text-[var(--fp-gold)] hover:bg-amber-500/20"
+          >
+            <Grid3X3 className="h-3.5 w-3.5" />
+            <span>معاينة التكرار 3×3 والقص</span>
+          </button>
+        </div>
       </AccordionGroup>
 
       {/* 3. Floor Boundary & Mask */}
@@ -795,17 +820,109 @@ export function StudioControls({
         >
           مواءمة المنظور مع حدود الأرضية
         </button>
+
+        {(() => {
+          const repLenCm = Math.round((activeLayer.repeatLengthCm ?? activeLayer.tileSizeM * 100) * 10) / 10;
+          const repWidCm = Math.round((activeLayer.repeatWidthCm ?? (activeLayer.tileWidthM ?? activeLayer.tileSizeM) * 100) * 10) / 10;
+          const aspectLocked = activeLayer.repeatAspectLocked !== false;
+          const ratio = Math.max(0.05, repWidCm / Math.max(1, repLenCm));
+          return (
+            <div className="space-y-2 rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] p-2">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="font-semibold text-[var(--fp-gold)]">مقاس التكرار الفعلي للنقشة (cm)</span>
+                <button
+                  type="button"
+                  data-testid="studio-repeat-lock-btn"
+                  onClick={() => onUpdateLayer({ repeatAspectLocked: !aspectLocked }, true)}
+                  className={`rounded border px-2 py-0.5 text-[10px] font-semibold ${
+                    aspectLocked
+                      ? 'border-[var(--fp-gold)] bg-amber-500/15 text-[var(--fp-gold)]'
+                      : 'border-[var(--fp-border)] text-[var(--fp-muted)]'
+                  }`}
+                >
+                  {aspectLocked ? 'التناسب مقفل' : 'التناسب حر'}
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <label className="space-y-0.5">
+                  <span className="text-[10px] text-[var(--fp-muted)]">عرض التكرار (cm)</span>
+                  <EnglishNumberInput
+                    data-testid="studio-repeat-width-cm"
+                    value={repWidCm}
+                    onValueChange={(raw) => {
+                      const v = Number(raw);
+                      if (raw === '' || !Number.isFinite(v) || v < 10) return;
+                      const nextW = Math.min(800, v);
+                      const nextL = aspectLocked ? Math.max(10, Math.min(800, Number((nextW / ratio).toFixed(2)))) : repLenCm;
+                      onUpdateLayer({
+                        repeatWidthCm: nextW,
+                        repeatLengthCm: nextL,
+                        tileWidthM: Number((nextW / 100).toFixed(4)),
+                        tileSizeM: Number((nextL / 100).toFixed(4)),
+                      });
+                    }}
+                    className="w-full rounded border border-[var(--fp-border)] bg-[var(--fp-surface-alt)] px-2 py-1 text-[11px] font-num"
+                  />
+                </label>
+                <label className="space-y-0.5">
+                  <span className="text-[10px] text-[var(--fp-muted)]">طول التكرار (cm)</span>
+                  <EnglishNumberInput
+                    data-testid="studio-repeat-length-cm"
+                    value={repLenCm}
+                    onValueChange={(raw) => {
+                      const v = Number(raw);
+                      if (raw === '' || !Number.isFinite(v) || v < 10) return;
+                      const nextL = Math.min(800, v);
+                      const nextW = aspectLocked ? Math.max(10, Math.min(800, Number((nextL * ratio).toFixed(2)))) : repWidCm;
+                      onUpdateLayer({
+                        repeatWidthCm: nextW,
+                        repeatLengthCm: nextL,
+                        tileWidthM: Number((nextW / 100).toFixed(4)),
+                        tileSizeM: Number((nextL / 100).toFixed(4)),
+                      });
+                    }}
+                    className="w-full rounded border border-[var(--fp-border)] bg-[var(--fp-surface-alt)] px-2 py-1 text-[11px] font-num"
+                  />
+                </label>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenRepeatPreview}
+                className="flex w-full items-center justify-center gap-1 rounded border border-[var(--fp-border)] py-1 text-[10px] font-semibold text-[var(--fp-cyan)] hover:bg-sky-500/10"
+              >
+                <Grid3X3 className="h-3 w-3" />
+                <span>فحص تلاصق 3×3 قبل التثبيت</span>
+              </button>
+            </div>
+          );
+        })()}
+
         <label className="block space-y-1">
           <div className="flex justify-between text-[11px]">
             <span className="text-[var(--fp-muted)]">حجم تكرار النقشة (m)</span>
-            <span className="font-num">{activeLayer.tileSizeM.toFixed(2)} m</span>
+            <span className="font-num">{formatNum(activeLayer.tileSizeM)} m</span>
           </div>
           <input
             type="range"
             min="40"
             max="350"
             value={Math.round(activeLayer.tileSizeM * 100)}
-            onChange={(e) => onUpdateLayer({ tileSizeM: Number(e.target.value) / 100 })}
+            onChange={(e) => {
+              const nextLenCm = Number(e.target.value);
+              const curLenCm = Math.max(10, activeLayer.repeatLengthCm ?? activeLayer.tileSizeM * 100);
+              const curWidCm = Math.max(10, activeLayer.repeatWidthCm ?? (activeLayer.tileWidthM ?? activeLayer.tileSizeM) * 100);
+              const ratio = curWidCm / curLenCm;
+              const nextWidCm =
+                activeLayer.repeatAspectLocked !== false
+                  ? Math.max(10, Math.min(800, Number((nextLenCm * ratio).toFixed(2))))
+                  : curWidCm;
+              onUpdateLayer({
+                tileSizeM: nextLenCm / 100,
+                tileWidthM: nextWidCm / 100,
+                repeatLengthCm: nextLenCm,
+                repeatWidthCm: nextWidCm,
+              });
+            }}
             className="w-full accent-[#38BDF8]"
           />
         </label>

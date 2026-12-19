@@ -11,6 +11,7 @@ import { ProjectsPage } from './pages/ProjectsPage';
 import { TrackingPage } from './pages/TrackingPage';
 import { SchedulePage } from './pages/SchedulePage';
 import { SettingsPage } from './pages/SettingsPage';
+import { RollGalleryPage } from './pages/RollGalleryPage';
 import { FlooringSystem, ProjectRecord } from './types';
 import { FLOORING_SYSTEM_LABELS } from './engines/flooring/flooringSystemsEngine';
 import { createInitialStudioState, SEED_SCENES } from './data/seed';
@@ -121,6 +122,8 @@ export default function App() {
         return <DashboardPage store={store} />;
       case 'studio':
         return <StudioPage store={store} />;
+      case 'gallery':
+        return <RollGalleryPage store={store} />;
       case 'calculator':
         return <CalculatorPage store={store} />;
       case 'catalog':

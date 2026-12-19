@@ -5,6 +5,7 @@ import {
   CatalogItem,
   PieceStatus,
   ProjectRecord,
+  RollGalleryState,
   RoomInput,
   RoomScene,
   ScheduleRecord,
@@ -20,6 +21,7 @@ import {
   SEED_CATALOG,
   SEED_SCENES,
 } from '../data/seed';
+import { createInitialRollGalleryState } from '../engines/gallery/rollGalleryMath';
 import {
   idbGet,
   idbSet,
@@ -60,6 +62,7 @@ export function useFloorPulseStore() {
   const [customScenes, setCustomScenes] = useState<RoomScene[]>([]);
   const [schedules, setSchedules] = useState<ScheduleRecord[]>([]);
   const [studio, setStudio] = useState<StudioState>(() => createInitialStudioState());
+  const [gallery, setGallery] = useState<RollGalleryState>(() => createInitialRollGalleryState(5));
 
   const [history, setHistory] = useState<StudioHistorySnapshot[]>([]);
   const [historyIdx, setHistoryIdx] = useState(-1);
@@ -73,6 +76,7 @@ export function useFloorPulseStore() {
   });
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const skipStudioAutosaveRef = useRef(false);
+  const skipGalleryAutosaveRef = useRef(false);
   const studioRef = useRef(studio);
   studioRef.current = studio;
 
@@ -122,13 +126,14 @@ export function useFloorPulseStore() {
     let active = true;
     (async () => {
       try {
-        const [pRes, aRes, cRes, scRes, schRes, stRes] = await Promise.all([
+        const [pRes, aRes, cRes, scRes, schRes, stRes, gRes] = await Promise.all([
           idbGet<ProjectRecord[]>(STORAGE_KEYS.projects),
           idbGet<string | null>(STORAGE_KEYS.activeProjectId),
           idbGet<CatalogItem[]>(STORAGE_KEYS.catalog),
           idbGet<RoomScene[]>(STORAGE_KEYS.customScenes),
           idbGet<ScheduleRecord[]>(STORAGE_KEYS.schedules),
           idbGet<StudioState>(STORAGE_KEYS.studio),
+          idbGet<RollGalleryState>(STORAGE_KEYS.gallery),
         ]);
 
         if (!active) return;
@@ -140,9 +145,11 @@ export function useFloorPulseStore() {
           customScenes: scRes,
           schedules: schRes,
           studio: stRes,
+          gallery: gRes,
         });
 
         skipStudioAutosaveRef.current = resolved.preserveStoredStudio;
+        skipGalleryAutosaveRef.current = resolved.preserveStoredGallery;
 
         setProjects(resolved.projects);
         setActiveProjectId(resolved.activeProjectId);
@@ -150,6 +157,7 @@ export function useFloorPulseStore() {
         setCustomScenes(resolved.customScenes);
         setSchedules(resolved.schedules);
         setStudio(resolved.studio);
+        setGallery(resolved.gallery);
 
         const initHist = createInitialStudioHistory(resolved.studio);
         historyRef.current = initHist.entries;
@@ -212,6 +220,42 @@ export function useFloorPulseStore() {
       if (studioSaveTimer.current) window.clearTimeout(studioSaveTimer.current);
     };
   }, [studio, hydrated, reportSaveResult]);
+
+  const gallerySaveTimer = useRef<number | null>(null);
+  useEffect(() => {
+    if (!hydrated || skipGalleryAutosaveRef.current) return;
+    if (gallerySaveTimer.current) window.clearTimeout(gallerySaveTimer.current);
+    gallerySaveTimer.current = window.setTimeout(async () => {
+      if (skipGalleryAutosaveRef.current) return;
+      const res = await idbSet(STORAGE_KEYS.gallery, gallery);
+      reportSaveResult(res.ok, res.error);
+    }, 300);
+    return () => {
+      if (gallerySaveTimer.current) window.clearTimeout(gallerySaveTimer.current);
+    };
+  }, [gallery, hydrated, reportSaveResult]);
+
+  const updateGallery = useCallback(
+    (updater: (prev: RollGalleryState) => RollGalleryState) => {
+      skipGalleryAutosaveRef.current = false;
+      setGallery((prev) => ({
+        ...updater(prev),
+        updatedAt: new Date().toISOString(),
+      }));
+    },
+    [],
+  );
+
+  const resetGalleryDemo = useCallback(async () => {
+    const fresh = createInitialRollGalleryState(5);
+    skipGalleryAutosaveRef.current = false;
+    setGallery(fresh);
+    const res = await idbSet(STORAGE_KEYS.gallery, fresh);
+    reportSaveResult(res.ok, res.error);
+    if (res.ok) {
+      pushToast('info', 'تمت استعادة تشكيلة معرض الرولات الافتراضية.');
+    }
+  }, [pushToast, reportSaveResult]);
 
   const updateStudio = useCallback(
     (updater: (prev: StudioState) => StudioState, recordHistory = false) => {
@@ -368,6 +412,14 @@ export function useFloorPulseStore() {
               ? 'area_rug'
               : 'roll');
 
+      const baseCfg = activeProject?.config;
+      const allowAutoRotateRoom =
+        inferredSystem === 'mosque'
+          ? false
+          : matchedCat
+            ? matchedCat.pileDirection === 'free'
+            : Boolean(baseCfg?.allowAutoRotate);
+
       const newRoom: RoomInput = {
         id: uid('room'),
         name: roomName.trim() || (studio.roomShape === 'lshape' ? 'غرفة حرف L من الاستوديو' : 'غرفة من الاستوديو'),
@@ -387,17 +439,26 @@ export function useFloorPulseStore() {
           inferredSystem === 'mosque'
             ? 'directional'
             : matchedCat?.pileDirection,
+        rollWidthM: matchedCat?.rollWidthM ?? baseCfg?.rollWidthM ?? 4,
+        rollLengthM: matchedCat?.rollLengthM ?? baseCfg?.rollLengthM ?? 25,
+        patternRepeatM: matchedCat?.patternRepeatM ?? baseCfg?.patternRepeatM ?? 0,
+        cuttingAllowanceM: baseCfg?.cuttingAllowanceM ?? 0,
+        materialPricePerM2: matchedCat?.pricePerM2 ?? baseCfg?.materialPricePerM2 ?? 85,
+        allowAutoRotate: allowAutoRotateRoom,
+        allowSeams: baseCfg?.allowSeams ?? true,
         sourceSceneId: studio.sceneId,
         status: 'قيد الانتظار',
       };
 
       if (activeProject) {
+        const isFirstRoom = activeProject.rooms.length === 0;
         const nextProj: ProjectRecord = {
           ...activeProject,
           rooms: [...activeProject.rooms, newRoom],
           linkedStudioSceneId: studio.sceneId,
           previewImageUrl: previewDataUrl ?? activeProject.previewImageUrl,
-          config: matchedCat
+          // Keep existing rooms' project config intact when adding subsequent rooms; bind room material specs per room.
+          config: isFirstRoom && matchedCat
             ? {
                 ...activeProject.config,
                 flooringSystem: inferredSystem,
@@ -405,7 +466,7 @@ export function useFloorPulseStore() {
                 rollLengthM: matchedCat.rollLengthM,
                 materialPricePerM2: matchedCat.pricePerM2,
                 patternRepeatM: matchedCat.patternRepeatM,
-                allowAutoRotate: inferredSystem !== 'mosque' && matchedCat.pileDirection === 'free',
+                allowAutoRotate: allowAutoRotateRoom,
                 ...(matchedCat.tileWidthCm ? { tileWidthCm: matchedCat.tileWidthCm } : {}),
                 ...(matchedCat.tileLengthCm ? { tileLengthCm: matchedCat.tileLengthCm } : {}),
                 ...(matchedCat.boxCoverageM2 ? { boxCoverageM2: matchedCat.boxCoverageM2 } : {}),
@@ -416,9 +477,9 @@ export function useFloorPulseStore() {
               }
             : {
                 ...activeProject.config,
-                flooringSystem: inferredSystem,
-                ...(activeLayer.mosqueRowWidthM ? { mosqueRowWidthM: activeLayer.mosqueRowWidthM } : {}),
-                ...(activeLayer.qiblaAngleDeg !== undefined ? { qiblaAngleDeg: activeLayer.qiblaAngleDeg } : {}),
+                ...(isFirstRoom ? { flooringSystem: inferredSystem } : {}),
+                ...(isFirstRoom && activeLayer.mosqueRowWidthM ? { mosqueRowWidthM: activeLayer.mosqueRowWidthM } : {}),
+                ...(isFirstRoom && activeLayer.qiblaAngleDeg !== undefined ? { qiblaAngleDeg: activeLayer.qiblaAngleDeg } : {}),
               },
           updatedAt: new Date().toISOString(),
         };
@@ -475,8 +536,9 @@ export function useFloorPulseStore() {
       customScenes,
       schedules,
       studio,
+      gallery,
     });
-  }, [projects, activeProjectId, catalog, customScenes, schedules, studio]);
+  }, [projects, activeProjectId, catalog, customScenes, schedules, studio, gallery]);
 
   const exportBackupValidated = useCallback((): SerializedBackupResult => {
     return serializeAndValidateBackup(exportBackup());
@@ -495,6 +557,7 @@ export function useFloorPulseStore() {
       }
 
       skipStudioAutosaveRef.current = false;
+      skipGalleryAutosaveRef.current = false;
       const d = check.envelope.data;
       setProjects(d.projects);
       setActiveProjectId(d.activeProjectId);
@@ -502,6 +565,11 @@ export function useFloorPulseStore() {
       setCustomScenes(d.customScenes);
       setSchedules(d.schedules);
       setStudio(d.studio);
+      if (d.gallery) {
+        setGallery(d.gallery);
+      } else {
+        setGallery(createInitialRollGalleryState(5));
+      }
 
       const initHist = createInitialStudioHistory(d.studio);
       historyRef.current = initHist.entries;
@@ -520,6 +588,7 @@ export function useFloorPulseStore() {
     const s = createSeedSchedules();
     const c = [...SEED_CATALOG];
     const st = createInitialStudioState();
+    const gal = createInitialRollGalleryState(5);
     const res = await idbSetBatch({
       [STORAGE_KEYS.projects]: p,
       [STORAGE_KEYS.activeProjectId]: p[0].id,
@@ -527,18 +596,21 @@ export function useFloorPulseStore() {
       [STORAGE_KEYS.customScenes]: [],
       [STORAGE_KEYS.schedules]: s,
       [STORAGE_KEYS.studio]: st,
+      [STORAGE_KEYS.gallery]: gal,
     });
     if (!res.ok) {
       reportSaveResult(false, res.error);
       return;
     }
     skipStudioAutosaveRef.current = false;
+    skipGalleryAutosaveRef.current = false;
     setProjects(p);
     setActiveProjectId(p[0].id);
     setCatalog(c);
     setCustomScenes([]);
     setSchedules(s);
     setStudio(st);
+    setGallery(gal);
     const initHist = createInitialStudioHistory(st);
     historyRef.current = initHist.entries;
     historyIdxRef.current = initHist.index;
@@ -572,6 +644,9 @@ export function useFloorPulseStore() {
     persistSchedules,
     studio,
     updateStudio,
+    gallery,
+    updateGallery,
+    resetGalleryDemo,
     commitHistorySnapshot,
     canUndo: historyIdx > 0,
     canRedo: historyIdx < history.length - 1,

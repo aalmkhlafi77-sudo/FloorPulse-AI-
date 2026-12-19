@@ -68,6 +68,15 @@ import {
   MAX_IMAGE_RAW_BYTES,
 } from '../src/services/images/imagePolicy';
 import { resolveHydrationState } from '../src/services/storage/hydration';
+import { resolveLayerRepeatMeters } from '../src/engines/visualization/floorRenderer';
+import {
+  applyRollRepeatUpdate,
+  computeGalleryRowLayout,
+  computeRollUvMetrics,
+  createInitialRollGalleryState,
+  normalizeCropRect,
+  reorderGalleryRolls,
+} from '../src/engines/gallery/rollGalleryMath';
 import { createInitialStudioState, SEED_CATALOG, SEED_FURNITURE, SEED_SCENES } from '../src/data/seed';
 import { buildPieceQrText } from '../src/utils/qr';
 import { ProjectRecord, RoomInput } from '../src/types';
@@ -1796,3 +1805,398 @@ test('FP09-11: Strict backup validation rejects corrupted optional fields instea
   assert.equal(parsed.ok, true);
   assert.equal(parsed.envelope?.data.projects[0].pieceFingerprints?.['proj-fp09:r1:S1'], 'fp-abc-123');
 });
+
+// ============================================================================
+// FP10 Tests — Cutting precision, cross-room packing, multi-material pricing,
+// pattern alignment, studio exact repeats, 3D roll gallery math & backups.
+// ============================================================================
+
+test('FP10-01: L-shape cutout across longitudinal seam splits cutout area and offset accurately', () => {
+  const room: RoomInput = {
+    id: 'r-lseam',
+    name: 'صالة L',
+    shape: 'lshape',
+    lengthM: 6,
+    widthM: 4,
+    cutLengthM: 2,
+    cutWidthM: 2,
+    status: 'قيد الانتظار',
+  };
+  const plan = calcRoomCutPlan(
+    'p-lseam',
+    room,
+    {
+      rollWidthM: 4,
+      rollLengthM: 5,
+      allowAutoRotate: false,
+      allowSeams: true,
+      patternRepeatM: 0,
+      cuttingAllowanceM: 0,
+    },
+    {},
+    1,
+  );
+
+  assert.equal(plan.isValid, true);
+  assert.equal(plan.strips.length, 2);
+  assert.equal(plan.strips[0].cutLengthM, 5);
+  assert.equal(plan.strips[0].cutWidthM, 4);
+  assert.equal(plan.strips[0].cutoutLengthM, 1);
+  assert.equal(plan.strips[0].cutoutWidthM, 2);
+  assert.equal(plan.strips[0].cutoutOffsetRunM, 4);
+  assert.equal(plan.strips[0].cutoutOffsetSpanM, 2);
+  assert.equal(plan.strips[0].netAreaM2, 18);
+  assert.equal(plan.strips[0].wasteAreaM2, 2);
+
+  assert.equal(plan.strips[1].cutLengthM, 1);
+  assert.equal(plan.strips[1].cutWidthM, 4);
+  assert.equal(plan.strips[1].cutoutLengthM, 1);
+  assert.equal(plan.strips[1].cutoutWidthM, 2);
+  assert.equal(plan.strips[1].cutoutOffsetRunM, 0);
+  assert.equal(plan.strips[1].cutoutOffsetSpanM, 2);
+  assert.equal(plan.strips[1].netAreaM2, 2);
+  assert.equal(plan.strips[1].wasteAreaM2, 2);
+
+  assert.equal(plan.netAreaM2, 20);
+  assert.equal(plan.orderedAreaM2, 24);
+  assert.equal(plan.wasteAreaM2, 4);
+});
+
+test('FP10-02: Cross-room roll packing packs two 6x4 rooms on 1x25m roll while separating distinct materials', () => {
+  const baseConfig = {
+    rollWidthM: 4,
+    rollLengthM: 25,
+    allowAutoRotate: false,
+    allowSeams: true,
+    patternRepeatM: 0,
+    cuttingAllowanceM: 0,
+    materialPricePerM2: 85,
+    underlayPricePerM2: 0,
+    installPricePerM2: 0,
+    transportCost: 0,
+    discountAmount: 0,
+    vatRatePct: 0,
+  };
+
+  const r1: RoomInput = {
+    id: 'r1',
+    name: 'غرفة 1',
+    shape: 'rect',
+    lengthM: 6,
+    widthM: 4,
+    cutLengthM: 0,
+    cutWidthM: 0,
+    catalogItemId: 'mat-a',
+    materialName: 'موكيت أ',
+    materialPricePerM2: 85,
+    status: 'قيد الانتظار',
+  };
+  const r2: RoomInput = { ...r1, id: 'r2', name: 'غرفة 2' };
+
+  const sameMaterialSummary = calculateProjectCutting('p-same', [r1, r2], baseConfig);
+  assert.equal(sameMaterialSummary.isValid, true);
+  assert.equal(sameMaterialSummary.totalRollsNeeded, 1);
+  assert.equal(sameMaterialSummary.rollPacks?.length, 1);
+  assert.equal(sameMaterialSummary.rollPacks?.[0].usedLengthM, 12);
+  assert.equal(sameMaterialSummary.rollPacks?.[0].tailLengthM, 13);
+
+  const mixedRoom2: RoomInput = {
+    ...r2,
+    catalogItemId: 'mat-b',
+    materialName: 'موكيت ب',
+    materialPricePerM2: 115,
+  };
+  const mixedSummary = calculateProjectCutting('p-mixed', [r1, mixedRoom2], baseConfig);
+  assert.equal(mixedSummary.isValid, true);
+  assert.equal(mixedSummary.materialGroups?.length, 2);
+  assert.equal(mixedSummary.totalRollsNeeded, 2);
+});
+
+test('FP10-03: Multi-material pricing calculates independent room costs and emits breakdown in quote', () => {
+  const proj = makeTestProject({
+    id: 'p-multi-price',
+    config: {
+      flooringSystem: 'roll',
+      rollWidthM: 4,
+      rollLengthM: 25,
+      allowAutoRotate: false,
+      allowSeams: true,
+      patternRepeatM: 0,
+      cuttingAllowanceM: 0,
+      materialPricePerM2: 85,
+      underlayPricePerM2: 0,
+      installPricePerM2: 0,
+      transportCost: 0,
+      discountAmount: 0,
+      vatRatePct: 0,
+    },
+    rooms: [
+      {
+        id: 'ra',
+        name: 'غرفة 1',
+        shape: 'rect',
+        lengthM: 6,
+        widthM: 4,
+        cutLengthM: 0,
+        cutWidthM: 0,
+        catalogItemId: 'mat-a',
+        materialName: 'موكيت أ',
+        materialPricePerM2: 85,
+        status: 'قيد الانتظار',
+      },
+      {
+        id: 'rb',
+        name: 'غرفة 2',
+        shape: 'rect',
+        lengthM: 6,
+        widthM: 4,
+        cutLengthM: 0,
+        cutWidthM: 0,
+        catalogItemId: 'mat-b',
+        materialName: 'موكيت ب',
+        materialPricePerM2: 115,
+        status: 'قيد الانتظار',
+      },
+    ],
+  });
+
+  const calc = calculateProjectUnified(proj);
+  assert.equal(calc.isValid, true);
+  assert.equal(calc.pricing.materialCost, 4800);
+  assert.equal(calc.pricing.grandTotal, 4800);
+
+  const msg = buildProjectQuoteMessage(
+    proj,
+    calc,
+    (n, d = 2) => n.toFixed(d),
+    (n) => `${n.toFixed(2)} SAR`,
+  );
+  assert.equal(msg.includes('موكيت أ'), true);
+  assert.equal(msg.includes('موكيت ب'), true);
+});
+
+test('FP10-04: Pattern phase alignment flags missing offset on seamed repeat and blocks disallowed seams', () => {
+  const roomNoOffset: RoomInput = {
+    id: 'r-pat',
+    name: 'صالة بنقشة',
+    shape: 'rect',
+    lengthM: 6,
+    widthM: 4,
+    cutLengthM: 0,
+    cutWidthM: 0,
+    status: 'قيد الانتظار',
+  };
+  const planNeedsCheck = calcRoomCutPlan(
+    'p-pat',
+    roomNoOffset,
+    {
+      rollWidthM: 4,
+      rollLengthM: 5,
+      allowAutoRotate: false,
+      allowSeams: true,
+      patternRepeatM: 1,
+      cuttingAllowanceM: 0,
+    },
+    {},
+    1,
+  );
+  assert.equal(planNeedsCheck.patternMatchStatus, 'needs_field_check');
+  assert.equal(
+    planNeedsCheck.warnings.some((w) => w.includes('مطابقة النقشة تحتاج تحققًا ميدانيًا')),
+    true,
+  );
+
+  const planMatched = calcRoomCutPlan(
+    'p-pat',
+    { ...roomNoOffset, patternStartOffsetM: 0.4 },
+    {
+      rollWidthM: 4,
+      rollLengthM: 5,
+      allowAutoRotate: false,
+      allowSeams: true,
+      patternRepeatM: 1,
+      cuttingAllowanceM: 0,
+    },
+    {},
+    1,
+  );
+  assert.equal(planMatched.patternMatchStatus, 'matched');
+  assert.equal(planMatched.strips[0].patternPhaseStartM, 0.4);
+  assert.equal(planMatched.strips[0].patternMatchStatus, 'matched');
+
+  const blockedProj = makeTestProject({
+    config: {
+      flooringSystem: 'roll',
+      rollWidthM: 4,
+      rollLengthM: 5,
+      allowAutoRotate: false,
+      allowSeams: false,
+      patternRepeatM: 0,
+      cuttingAllowanceM: 0,
+      materialPricePerM2: 85,
+      underlayPricePerM2: 0,
+      installPricePerM2: 0,
+      transportCost: 0,
+      discountAmount: 0,
+      vatRatePct: 15,
+    },
+    rooms: [{ ...roomNoOffset, allowSeams: false }],
+  });
+  const blockedCalc = calculateProjectUnified(blockedProj);
+  assert.equal(blockedCalc.hasBlockingError, true);
+  assert.equal(blockedCalc.pricing.grandTotal, 0);
+  assert.equal(
+    blockedCalc.blockingErrors.some((e) => e.code === 'LONGITUDINAL_SEAM_DISALLOWED'),
+    true,
+  );
+});
+
+test('FP10-05: QR payload & status survive room reordering, while cut geometry edits mark status stale', () => {
+  const roomA: RoomInput = {
+    id: 'ra',
+    name: 'الأولى',
+    shape: 'rect',
+    lengthM: 6,
+    widthM: 4,
+    cutLengthM: 0,
+    cutWidthM: 0,
+    status: 'قيد الانتظار',
+  };
+  const roomB: RoomInput = {
+    id: 'rb',
+    name: 'الثانية',
+    shape: 'rect',
+    lengthM: 5,
+    widthM: 4,
+    cutLengthM: 0,
+    cutWidthM: 0,
+    status: 'قيد الانتظار',
+  };
+  const baseProj = makeTestProject({ id: 'p-qr-order', rooms: [roomA, roomB] });
+  const initialCalc = calculateProjectUnified(baseProj);
+  const unitB = initialCalc.trackableUnits.find((u) => u.roomId === 'rb')!;
+
+  const trackedProj: ProjectRecord = {
+    ...baseProj,
+    pieceStatuses: { [unitB.pieceId]: 'تم القص' },
+    pieceFingerprints: { [unitB.pieceId]: unitB.fingerprint },
+  };
+
+  // Reorder rooms -> pieceB moves to roll#1 or different pack position, status remains valid and not stale
+  const reorderedCalc = calculateProjectUnified({
+    ...trackedProj,
+    rooms: [roomB, roomA],
+  });
+  const reorderedB = reorderedCalc.trackableUnits.find((u) => u.pieceId === unitB.pieceId)!;
+  assert.equal(reorderedB.status, 'تم القص');
+  assert.equal(reorderedB.isStaleStatus, false);
+
+  // Edit roomB geometry -> status resets with isStaleStatus = true
+  const editedCalc = calculateProjectUnified({
+    ...trackedProj,
+    rooms: [roomA, { ...roomB, lengthM: 7 }],
+  });
+  const editedB = editedCalc.trackableUnits.find((u) => u.pieceId === unitB.pieceId)!;
+  assert.equal(editedB.isStaleStatus, true);
+  assert.equal(editedB.status, 'قيد الانتظار');
+});
+
+test('FP10-06: Studio resolveLayerRepeatMeters preserves exact arbitrary cm repeat without integer snapping', () => {
+  const studio = createInitialStudioState();
+  const rectRepeat = resolveLayerRepeatMeters({
+    ...studio.layerA,
+    repeatWidthCm: 200,
+    repeatLengthCm: 100,
+  });
+  assert.equal(rectRepeat.repeatWidthM, 2);
+  assert.equal(rectRepeat.repeatLengthM, 1);
+
+  const nonIntRepeat = resolveLayerRepeatMeters({
+    ...studio.layerA,
+    repeatWidthCm: 135,
+    repeatLengthCm: 135,
+  });
+  assert.equal(nonIntRepeat.repeatWidthM, 1.35);
+  assert.equal(nonIntRepeat.repeatLengthM, 1.35);
+});
+
+test('FP10-07: Roll Gallery UV math links repeat_cm <=> repeat_count independently per roll & lays out 1-16 rolls', () => {
+  const state = createInitialRollGalleryState(5);
+  assert.equal(state.rolls.length, 5);
+
+  const roll4 = { ...state.rolls[0], heightM: 4, scaleMode: 'repeat_count' as const, repeatCountVertical: 4 };
+  const roll8 = applyRollRepeatUpdate(roll4, { repeatCountVertical: 8 });
+  const m4 = computeRollUvMetrics(roll4);
+  const m8 = computeRollUvMetrics(roll8);
+
+  assert.equal(m4.verticalRepeats, 4);
+  assert.equal(m4.repeatLengthCmDisplay, 100);
+  assert.equal(m8.verticalRepeats, 8);
+  assert.equal(m8.repeatLengthCmDisplay, 50);
+
+  const threeRepeats = applyRollRepeatUpdate(roll4, { repeatCountVertical: 3 });
+  assert.equal(threeRepeats.repeatLengthCm, 133.33);
+
+  const reordered = reorderGalleryRolls(state.rolls, 0, 3);
+  assert.equal(reordered[3].id, state.rolls[0].id);
+
+  const manyRolls = createInitialRollGalleryState(16).rolls;
+  const layout = computeGalleryRowLayout(manyRolls, 34, 34, 16 / 9);
+  assert.equal(layout.positionsX.length, 16);
+  for (let i = 1; i < layout.positionsX.length; i++) {
+    assert.equal(layout.positionsX[i] > layout.positionsX[i - 1], true);
+  }
+  const crop = normalizeCropRect({ x: 0.1, y: 0.2, width: 0.5, height: 0.6 });
+  assert.deepEqual(crop, { x: 0.1, y: 0.2, width: 0.5, height: 0.6 });
+});
+
+test('FP10-08: Backup v2 accepts legacy backups without gallery, preserves gallery round-trip, and rejects corrupt gallery', () => {
+  const validStudio = createInitialStudioState();
+  const legacyNoGallery = JSON.stringify(
+    buildBackupEnvelope({
+      projects: [],
+      activeProjectId: null,
+      catalog: [],
+      customScenes: [],
+      schedules: [],
+      studio: validStudio,
+    }),
+  );
+  const legacyParsed = parseAndValidateBackup(legacyNoGallery);
+  assert.equal(legacyParsed.ok, true);
+  assert.equal(legacyParsed.envelope?.data.gallery, undefined);
+
+  const validGallery = createInitialRollGalleryState(4);
+  const withGalleryJson = JSON.stringify(
+    buildBackupEnvelope({
+      projects: [],
+      activeProjectId: null,
+      catalog: [],
+      customScenes: [],
+      schedules: [],
+      studio: validStudio,
+      gallery: validGallery,
+    }),
+  );
+  const galleryParsed = parseAndValidateBackup(withGalleryJson);
+  assert.equal(galleryParsed.ok, true);
+  assert.equal(galleryParsed.envelope?.data.gallery?.rolls.length, 4);
+
+  const corruptGalleryJson = JSON.stringify(
+    buildBackupEnvelope({
+      projects: [],
+      activeProjectId: null,
+      catalog: [],
+      customScenes: [],
+      schedules: [],
+      studio: validStudio,
+      gallery: {
+        ...validGallery,
+        rolls: [{ ...validGallery.rolls[0], imageUrl: 'https://evil.example.com/bad.png' }],
+      },
+    }),
+  );
+  const corruptParsed = parseAndValidateBackup(corruptGalleryJson);
+  assert.equal(corruptParsed.ok, false);
+});
+

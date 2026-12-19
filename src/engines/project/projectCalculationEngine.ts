@@ -16,6 +16,7 @@ import {
   CUTTING_LIMITS,
   isFiniteNonNegative,
   round2,
+  validateRollConfig,
 } from '../cutting/cuttingEngine';
 import {
   AreaRugSystemSummary,
@@ -164,7 +165,9 @@ function buildStripUnits(
 ): TrackableUnit[] {
   const unitKind: TrackableUnitKind = system === 'mosque' ? 'mosque_strip' : 'strip';
   return strips.map((strip) => {
-    const fp = `${system}:${strip.roomId}:${strip.cutLengthM}x${strip.cutWidthM}:used${strip.usedWidthM}:r${strip.rollNumber}:rot${strip.isRotated ? 1 : 0}:cut${strip.cutoutLengthM}x${strip.cutoutWidthM}`;
+    // Fingerprint intentionally reflects actual cut geometry + material identity (not packed roll order)
+    // so reordering rooms preserves unchanged pieces' status while true cut edits mark status stale.
+    const fp = `${system}:${strip.roomId}:${strip.stripIndex}/${strip.totalStrips}:${strip.cutLengthM}x${strip.cutWidthM}:used${strip.usedWidthM}:rot${strip.isRotated ? 1 : 0}:cut${strip.cutoutLengthM}x${strip.cutoutWidthM}@${strip.cutoutOffsetRunM ?? 0},${strip.cutoutOffsetSpanM ?? 0}:mat=${strip.materialKey ?? 'default'}:lot=${strip.lotNumber ?? ''}`;
     const resolved = resolveUnitStatus(project, strip.pieceId, fp, strip.status);
     return {
       pieceId: strip.pieceId,
@@ -174,7 +177,7 @@ function buildStripUnits(
       roomId: strip.roomId,
       roomName: strip.roomName,
       title: `${strip.roomName} — ${system === 'mosque' ? 'شريحة صف' : 'شريحة'} ${strip.stripIndex}/${strip.totalStrips}`,
-      subtitle: `${strip.pieceId} • رول #${strip.rollNumber}`,
+      subtitle: `${strip.pieceId} • رول #${strip.rollNumber}${strip.materialName ? ` (${strip.materialName})` : ''}`,
       dimensionsLabel: `${strip.cutLengthM} m × ${strip.cutWidthM} m`,
       areaM2: strip.stripAreaM2,
       rollNumber: strip.rollNumber,
@@ -354,6 +357,44 @@ export function calculateProjectUnified(project: ProjectRecord): ProjectCalculat
   }
   const warnings: string[] = [];
 
+  for (const r of rooms) {
+    if (r.materialPricePerM2 !== undefined && !isFiniteNonNegative(r.materialPricePerM2)) {
+      blockingErrors.push({
+        code: 'INVALID_ROOM_PRICE',
+        scope: 'room',
+        roomId: r.id,
+        roomName: r.name,
+        fields: ['materialPricePerM2'],
+        message: `سعر المتر المخصص لغرفة "${r.name}" غير صالح.`,
+        fixHint: 'أدخل سعراً موجباً أو صفراً للمتر المربع.',
+      });
+    }
+    if (
+      r.rollWidthM !== undefined ||
+      r.rollLengthM !== undefined ||
+      r.patternRepeatM !== undefined ||
+      r.cuttingAllowanceM !== undefined
+    ) {
+      const check = validateRollConfig({
+        rollWidthM: r.rollWidthM ?? project.config.rollWidthM,
+        rollLengthM: r.rollLengthM ?? project.config.rollLengthM,
+        patternRepeatM: r.patternRepeatM ?? project.config.patternRepeatM,
+        cuttingAllowanceM: r.cuttingAllowanceM ?? project.config.cuttingAllowanceM,
+      });
+      if (!check.ok) {
+        blockingErrors.push({
+          code: 'INVALID_ROOM_ROLL_CONFIG',
+          scope: 'room',
+          roomId: r.id,
+          roomName: r.name,
+          fields: ['rollWidthM', 'rollLengthM', 'patternRepeatM', 'cuttingAllowanceM'],
+          message: `إعدادات الرول المخصصة في "${r.name}": ${check.error ?? 'غير صالحة'}`,
+          fixHint: 'صحّح عرض/طول الرول أو التكرار والسماحية للغرفة.',
+        });
+      }
+    }
+  }
+
   // Roll cutting runs for 'roll' and 'mosque' (physical roll cutting strips); for 'tiles'/'area_rug' keep empty/clean.
   const cuttingSummary: ProjectCuttingSummary =
     system === 'roll' || system === 'mosque'
@@ -361,6 +402,8 @@ export function calculateProjectUnified(project: ProjectRecord): ProjectCalculat
       : {
           rooms: [],
           allPieces: [],
+          rollPacks: [],
+          materialGroups: [],
           totalNetAreaM2: 0,
           totalOrderedAreaM2: 0,
           totalWasteAreaM2: 0,
@@ -387,15 +430,17 @@ export function calculateProjectUnified(project: ProjectRecord): ProjectCalculat
       }
       for (const rc of cuttingSummary.rooms) {
         if (!rc.isValid) {
+          const seamDisallowed = rc.warnings.some((w) => w.includes('غير مسموح بها'));
           blockingErrors.push({
-            code: 'ROOM_CUTTING_BLOCKED',
+            code: seamDisallowed ? 'LONGITUDINAL_SEAM_DISALLOWED' : 'ROOM_CUTTING_BLOCKED',
             scope: 'room',
             roomId: rc.roomId,
             roomName: rc.roomName,
             fields: ['lengthM', 'widthM', 'rollLengthM', 'allowSeams'],
             message: rc.warnings[0] ?? `مخطط القص في "${rc.roomName}" غير صالح هندسياً.`,
-            fixHint:
-              'فعّل السماح بالوصلات (اللحام)، أو اختر رولاً أطول، أو قسّم الغرفة هندسياً قبل إصدار العرض التجاري.',
+            fixHint: seamDisallowed
+              ? 'الوصلات الطولية غير مسموح بها في هذا الإعداد؛ فعّل السماح بالوصلات أو اختر رولاً أطول لإلغاء الحظر.'
+              : 'فعّل السماح بالوصلات (اللحام)، أو اختر رولاً أطول، أو قسّم الغرفة هندسياً قبل إصدار العرض التجاري.',
           });
         }
       }
@@ -490,6 +535,13 @@ export function calculateProjectUnified(project: ProjectRecord): ProjectCalculat
     hasRooms && !hasBlockingError,
   );
 
+  const groupedMaterialCost =
+    (system === 'roll' || system === 'mosque') &&
+    cuttingSummary.materialGroups &&
+    cuttingSummary.materialGroups.length > 0
+      ? roundCurrency(cuttingSummary.materialGroups.reduce((sum, g) => sum + g.materialCost, 0))
+      : undefined;
+
   const pricing = hasBlockingError
     ? {
         materialCost: 0,
@@ -507,6 +559,7 @@ export function calculateProjectUnified(project: ProjectRecord): ProjectCalculat
         netAreaM2: effectiveAreas.netAreaM2,
         orderedAreaM2: effectiveAreas.orderedAreaM2,
         materialPricePerM2: project.config.materialPricePerM2,
+        materialCostOverride: groupedMaterialCost,
         underlayPricePerM2: project.config.underlayPricePerM2,
         installPricePerM2: project.config.installPricePerM2,
         transportCost: project.config.transportCost,
@@ -590,6 +643,14 @@ export function buildProjectQuoteMessage(
     lines.push(
       `الكمية المطلوبة (شاملة الهدر): ${formatNum(calc.effectiveAreas.orderedAreaM2)} m² (${calc.cuttingSummary.totalRollsNeeded} رول)`,
     );
+    const groups = calc.cuttingSummary.materialGroups ?? [];
+    if (groups.length > 1) {
+      for (const g of groups) {
+        lines.push(
+          `• ${g.materialName}${g.lotNumber ? ` (تشغيلة ${g.lotNumber})` : ''}: ${formatNum(g.orderedAreaM2)} m² × ${formatNum(g.materialPricePerM2)} SAR = ${formatMoney(g.materialCost)} (${g.rollsNeeded} رول)`,
+        );
+      }
+    }
   }
 
   lines.push(

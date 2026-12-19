@@ -28,7 +28,7 @@ import {
 } from '../types';
 import { SCENE_CANVAS_HEIGHT, SCENE_CANVAS_WIDTH, SEED_FURNITURE } from '../data/seed';
 import { FloorPulseStore } from '../hooks/useFloorPulseStore';
-import { renderStudioCanvas, RenderResources } from '../engines/visualization/floorRenderer';
+import { renderStudioCanvas, RenderResources, resolveLayerRepeatMeters } from '../engines/visualization/floorRenderer';
 import {
   applyValidatedPerspectiveHandleDrag,
   findClosestPolygonEdge,
@@ -48,6 +48,7 @@ import { validateAndReadImageFile } from '../services/images/imageValidation';
 import { isAllowedImageSource } from '../services/images/imagePolicy';
 import { formatArea, triggerDownload, uid } from '../utils/format';
 import { StudioControls } from '../components/studio/StudioControls';
+import { FlatRepeatPreviewModal } from '../components/studio/FlatRepeatPreviewModal';
 
 interface StudioPageProps {
   store: FloorPulseStore;
@@ -105,6 +106,11 @@ export function StudioPage({ store }: StudioPageProps) {
   const [hoveredHandle, setHoveredHandle] = useState<{ type: 'poly' | 'quad'; index: number } | null>(null);
   const [resourceVersion, setResourceVersion] = useState(0);
   const [tracingPoly, setTracingPoly] = useState<{ x: number; y: number }[] | null>(null);
+  const [repeatPreviewOpen, setRepeatPreviewOpen] = useState(false);
+  const [isSceneLoading, setIsSceneLoading] = useState(false);
+  const [sceneLoadError, setSceneLoadError] = useState<string | null>(null);
+  const sceneSwitchSeqRef = useRef(0);
+  const loadedSceneUrlRef = useRef<string | null>(null);
 
   const dragStateRef = useRef<
     | null
@@ -145,19 +151,28 @@ export function StudioPage({ store }: StudioPageProps) {
     });
   }, [activeTool, zoom, pan, hoveredHandle, tracingPoly]);
 
-  // Load room scene image lazily & cache in ref
+  // Load room scene image atomically & guard against out-of-order scene switches
   useEffect(() => {
-    let active = true;
     const url = activeScene?.imageUrl;
     if (!url) return;
+    if (loadedSceneUrlRef.current === url && resourcesRef.current.sceneImage) {
+      setIsSceneLoading(false);
+      return;
+    }
+    const seq = ++sceneSwitchSeqRef.current;
+    setIsSceneLoading(true);
+    setSceneLoadError(null);
     loadImage(url).then((img) => {
-      if (!active) return;
-      resourcesRef.current.sceneImage = img;
-      setResourceVersion((v) => v + 1);
+      if (seq !== sceneSwitchSeqRef.current) return;
+      if (img) {
+        loadedSceneUrlRef.current = url;
+        resourcesRef.current.sceneImage = img;
+        setResourceVersion((v) => v + 1);
+      } else {
+        setSceneLoadError('تعذر تحميل صورة المشهد الحالي.');
+      }
+      setIsSceneLoading(false);
     });
-    return () => {
-      active = false;
-    };
   }, [activeScene?.imageUrl]);
 
   // Load mask image
@@ -559,7 +574,25 @@ export function StudioPage({ store }: StudioPageProps) {
     }
   };
 
-  const handleSelectScene = (scene: RoomScene) => {
+  const handleSelectScene = async (scene: RoomScene) => {
+    const seq = ++sceneSwitchSeqRef.current;
+    setSceneLoadError(null);
+    setIsSceneLoading(true);
+    const img = await loadImage(scene.imageUrl);
+    if (seq !== sceneSwitchSeqRef.current) return;
+    if (!img) {
+      setIsSceneLoading(false);
+      const errMsg = `تعذر تحميل صورة المشهد «${scene.name}»؛ تم الإبقاء على المشهد السابق.`;
+      setSceneLoadError(errMsg);
+      pushToast('error', errMsg);
+      return;
+    }
+
+    loadedSceneUrlRef.current = scene.imageUrl;
+    resourcesRef.current.sceneImage = img;
+    setResourceVersion((v) => v + 1);
+    setIsSceneLoading(false);
+
     updateStudio(
       (prev) => ({
         ...prev,
@@ -638,7 +671,16 @@ export function StudioPage({ store }: StudioPageProps) {
     pushToast('success', 'تم تطبيق قناع الحجب فوق السجاد.');
   };
 
-  const handleApplyCatalog = (item: CatalogItem) => {
+  const handleApplyCatalog = async (item: CatalogItem) => {
+    const texUrl = item.textureUrl || item.imageUrl;
+    const baseLenCm = item.patternRepeatM > 0 ? Math.round(item.patternRepeatM * 100) : 120;
+    const img = await loadImage(texUrl);
+    const naturalAspect =
+      img && img.naturalWidth > 0 && img.naturalHeight > 0
+        ? img.naturalWidth / img.naturalHeight
+        : 1;
+    const repeatWidthCm = Math.max(10, Math.min(800, Math.round(baseLenCm * naturalAspect)));
+
     updateStudio((prev) => {
       const targetKey = prev.compareMode === 'two_models' || prev.compareMode === 'side_by_side'
         ? (prev.activeSide === 'B' ? 'layerB' : 'layerA')
@@ -648,13 +690,55 @@ export function StudioPage({ store }: StudioPageProps) {
         [targetKey]: {
           ...prev[targetKey],
           catalogItemId: item.id,
-          textureUrl: item.textureUrl || item.imageUrl,
+          textureUrl: texUrl,
           name: item.name,
-          tileSizeM: item.patternRepeatM > 0 ? item.patternRepeatM : 1.2,
+          tileSizeM: Number((baseLenCm / 100).toFixed(4)),
+          tileWidthM: Number((repeatWidthCm / 100).toFixed(4)),
+          repeatLengthCm: baseLenCm,
+          repeatWidthCm,
+          repeatAspectLocked: true,
           layingMode: prev[targetKey].layingMode === 'blank' ? 'wall_to_wall' : prev[targetKey].layingMode,
         },
       };
     }, true);
+  };
+
+  const handleUploadCustomTexture = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const res = await validateAndReadImageFile(file);
+    if (!res.ok || !res.dataUrl) {
+      pushToast('error', res.error ?? 'تعذر قراءة ملف الخامة؛ تأكد من سلامة الصورة وصيغتها.');
+      return;
+    }
+    const baseLenCm = 120;
+    const naturalAspect =
+      res.width && res.height && res.height > 0 ? res.width / res.height : 1;
+    const repeatWidthCm = Math.max(10, Math.min(800, Math.round(baseLenCm * naturalAspect)));
+    const cleanName = file.name.replace(/\.[^.]+$/, '').slice(0, 32) || 'خامة مخصصة';
+
+    updateStudio((prev) => {
+      const targetKey = prev.compareMode === 'two_models' || prev.compareMode === 'side_by_side'
+        ? (prev.activeSide === 'B' ? 'layerB' : 'layerA')
+        : 'layerA';
+      return {
+        ...prev,
+        [targetKey]: {
+          ...prev[targetKey],
+          catalogItemId: null,
+          textureUrl: res.dataUrl!,
+          name: cleanName,
+          tileSizeM: Number((baseLenCm / 100).toFixed(4)),
+          tileWidthM: Number((repeatWidthCm / 100).toFixed(4)),
+          repeatLengthCm: baseLenCm,
+          repeatWidthCm,
+          repeatAspectLocked: true,
+          layingMode: prev[targetKey].layingMode === 'blank' ? 'wall_to_wall' : prev[targetKey].layingMode,
+        },
+      };
+    }, true);
+    pushToast('success', `تم تحميل الخامة "${cleanName}" بنسبة أبعادها الطبيعية (${repeatWidthCm}×${baseLenCm} cm).`);
   };
 
   const handleUpdateLayer = (patch: Partial<MaterialLayerConfig>, recordHistory = false) => {
@@ -1127,6 +1211,7 @@ export function StudioPage({ store }: StudioPageProps) {
               </button>
               <button
                 type="button"
+                data-testid="studio-export-png"
                 onClick={() => handleExportCleanImage('png')}
                 className="flex h-8 items-center gap-1.5 rounded-lg bg-[#10B981] px-2.5 text-xs font-bold text-[#080F1D] hover:brightness-105 whitespace-nowrap"
                 aria-label="تصدير PNG نظيف"
@@ -1136,6 +1221,7 @@ export function StudioPage({ store }: StudioPageProps) {
               </button>
               <button
                 type="button"
+                data-testid="studio-export-jpeg"
                 onClick={() => handleExportCleanImage('jpeg')}
                 className="hidden sm:flex h-8 items-center rounded-lg border border-[var(--fp-border)] px-2 text-xs font-semibold hover:bg-slate-500/10 whitespace-nowrap"
                 aria-label="تصدير JPEG نظيف"
@@ -1197,6 +1283,22 @@ export function StudioPage({ store }: StudioPageProps) {
             <div className="pointer-events-none absolute top-11 left-2.5 z-10 rounded-md bg-[#080F1D]/80 px-2.5 py-1 text-[11px] font-semibold text-slate-100 backdrop-blur-sm font-num">
               {formatArea(currentNetArea)}
             </div>
+            {isSceneLoading && (
+              <div
+                data-testid="studio-scene-loading"
+                className="absolute inset-0 z-30 grid place-items-center bg-[#080F1D]/75 text-xs font-bold text-[var(--fp-gold)]"
+              >
+                جاري تحميل المشهد والتهيئة الهندسية...
+              </div>
+            )}
+            {sceneLoadError && !isSceneLoading && (
+              <div
+                data-testid="studio-scene-error"
+                className="absolute bottom-3 right-3 z-30 rounded-lg border border-red-500/50 bg-[#080F1D]/92 px-3 py-1.5 text-xs font-semibold text-red-400"
+              >
+                {sceneLoadError}
+              </div>
+            )}
             {activeTool === 'poly' && tracingPoly !== null && (
               <div className="absolute bottom-3 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-xl border border-[var(--fp-gold)]/70 bg-[#080F1D]/92 px-3 py-2 text-xs text-white shadow-xl backdrop-blur-sm">
                 <span className="font-semibold">وضع رسم الأرضية: <span className="font-num text-[var(--fp-gold)]">{tracingPoly.length}</span> نقطة</span>
@@ -1384,6 +1486,8 @@ export function StudioPage({ store }: StudioPageProps) {
                 if (studio.sceneId === id) handleSelectScene(allScenes[0]);
               }}
               onApplyCatalog={handleApplyCatalog}
+              onUploadCustomTexture={handleUploadCustomTexture}
+              onOpenRepeatPreview={() => setRepeatPreviewOpen(true)}
               onUpdateLayer={handleUpdateLayer}
               onUpdateDimensions={(patch) =>
                 updateStudio((prev) => ({ ...prev, ...patch }), patch.roomShape !== undefined)
@@ -1433,6 +1537,37 @@ export function StudioPage({ store }: StudioPageProps) {
           </aside>
         )}
       </div>
+
+      {(() => {
+        const repMeters = resolveLayerRepeatMeters(activeLayer);
+        return (
+          <FlatRepeatPreviewModal
+            open={repeatPreviewOpen}
+            title={activeLayer.name}
+            imageUrl={activeLayer.textureUrl}
+            repeatWidthCm={Math.round(repMeters.repeatWidthM * 100)}
+            repeatLengthCm={Math.round(repMeters.repeatLengthM * 100)}
+            aspectLocked={activeLayer.repeatAspectLocked !== false}
+            allowCropEdit={false}
+            allowApplyToScene={true}
+            onClose={() => setRepeatPreviewOpen(false)}
+            onApply={(next) => {
+              handleUpdateLayer(
+                {
+                  repeatWidthCm: next.repeatWidthCm,
+                  repeatLengthCm: next.repeatLengthCm,
+                  repeatAspectLocked: next.aspectLocked,
+                  tileWidthM: Number((next.repeatWidthCm / 100).toFixed(4)),
+                  tileSizeM: Number((next.repeatLengthCm / 100).toFixed(4)),
+                },
+                true,
+              );
+              setRepeatPreviewOpen(false);
+              pushToast('success', 'تم تطبيق مقاس التكرار على المعاينة.');
+            }}
+          />
+        );
+      })()}
     </div>
   );
 }

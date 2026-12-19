@@ -78,7 +78,10 @@ export function calculatePricing(input: PricingInput): PricingSummary {
     };
   }
 
-  const materialCost = roundCurrency(input.orderedAreaM2 * input.materialPricePerM2);
+  const materialCost =
+    input.materialCostOverride !== undefined
+      ? roundCurrency(Math.max(0, input.materialCostOverride))
+      : roundCurrency(input.orderedAreaM2 * input.materialPricePerM2);
   const underlayCost = roundCurrency(input.netAreaM2 * input.underlayPricePerM2);
   const installCost = roundCurrency(input.netAreaM2 * input.installPricePerM2);
   const extraFixed = roundCurrency(Math.max(0, input.extraFixedCost ?? 0));

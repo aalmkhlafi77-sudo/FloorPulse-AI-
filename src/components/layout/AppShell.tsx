@@ -16,6 +16,7 @@ import {
   X,
   AlertTriangle,
   PlusCircle,
+  Columns3,
 } from 'lucide-react';
 import { AppPage, StorageStatus, UiPreferences } from '../../types';
 
@@ -28,6 +29,7 @@ interface NavItem {
 const NAV_ITEMS: NavItem[] = [
   { id: 'dashboard', label: 'لوحة التحكم', icon: LayoutDashboard },
   { id: 'studio', label: 'استوديو المعاينة', icon: Sparkles },
+  { id: 'gallery', label: 'معرض الرولات', icon: Columns3 },
   { id: 'calculator', label: 'حاسبة القص', icon: Ruler },
   { id: 'catalog', label: 'الكتالوج والخامات', icon: Layers },
   { id: 'projects', label: 'المشاريع والعروض', icon: FolderKanban },

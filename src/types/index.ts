@@ -1,6 +1,7 @@
 export type AppPage =
   | 'dashboard'
   | 'studio'
+  | 'gallery'
   | 'calculator'
   | 'catalog'
   | 'projects'
@@ -128,6 +129,12 @@ export interface MaterialLayerConfig {
   name: string;
   tileSizeM: number;
   tileWidthM?: number;
+  /** Physical pattern repeat width in cm (Studio exact scale mode). */
+  repeatWidthCm?: number;
+  /** Physical pattern repeat length in cm (Studio exact scale mode). */
+  repeatLengthCm?: number;
+  /** Lock aspect ratio between repeatWidthCm and repeatLengthCm (default true). */
+  repeatAspectLocked?: boolean;
   tilePattern?: TilePattern;
   mosqueRowWidthM?: number;
   qiblaAngleDeg?: number;
@@ -204,9 +211,22 @@ export interface RoomInput {
   columnAreaM2?: number;
   mosqueRowWidthM?: number;
   pileDirectionOverride?: PileDirection;
+  /** Optional per-room roll & pricing specs so rooms can use distinct materials in one project. */
+  rollWidthM?: number;
+  rollLengthM?: number;
+  patternRepeatM?: number;
+  /** Known pattern phase start offset (meters) on roll edge for seam phase alignment. */
+  patternStartOffsetM?: number;
+  cuttingAllowanceM?: number;
+  materialPricePerM2?: number;
+  lotNumber?: string;
+  allowAutoRotate?: boolean;
+  allowSeams?: boolean;
   sourceSceneId?: string;
   status: PieceStatus;
 }
+
+export type PatternMatchStatus = 'none' | 'matched' | 'needs_field_check';
 
 export interface CutStripPiece {
   pieceId: string;
@@ -216,6 +236,7 @@ export interface CutStripPiece {
   totalStrips: number;
   rollNumber: number;
   rollWidthM: number;
+  rollLengthM?: number;
   cutLengthM: number;
   cutWidthM: number;
   usedWidthM: number;
@@ -224,10 +245,73 @@ export interface CutStripPiece {
   isLShapeCutout: boolean;
   cutoutLengthM: number;
   cutoutWidthM: number;
+  /** Offset of cutout start from piece run start (m). */
+  cutoutOffsetRunM?: number;
+  /** Offset of cutout start from piece span start (m). */
+  cutoutOffsetSpanM?: number;
+  /** Installed segment length before cutting allowance and pattern repeat extra (m). */
+  installedLengthM?: number;
+  /** Cutting allowance portion added to this piece (m). */
+  allowanceLengthM?: number;
+  /** Extra length added by pattern repeat rounding/matching (m). */
+  patternMatchExtraM?: number;
+  /** Alignment waste needed to match pattern start phase across seam (m). */
+  patternAlignmentWasteM?: number;
+  /** Pattern phase start offset within the repeat cycle (m). */
+  patternPhaseStartM?: number;
+  patternMatchStatus?: PatternMatchStatus;
+  /** Strip run coordinates along room run axis (m). */
+  runStartM?: number;
+  runEndM?: number;
+  /** Strip span coordinates along room span axis (m). */
+  spanStartM?: number;
+  spanEndM?: number;
+  /** Placement offsets along the physical packed roll (m). */
+  rollStartOffsetM?: number;
+  rollEndOffsetM?: number;
+  /** Compatibility group metadata for cross-room packing & pricing. */
+  materialKey?: string;
+  materialName?: string;
+  lotNumber?: string;
   netAreaM2: number;
   stripAreaM2: number;
   wasteAreaM2: number;
   status: PieceStatus;
+}
+
+export interface RollPackEntry {
+  rollNumber: number;
+  groupKey: string;
+  materialName: string;
+  lotNumber?: string;
+  rollWidthM: number;
+  rollLengthM: number;
+  usedLengthM: number;
+  tailLengthM: number;
+  pieceIds: string[];
+}
+
+export interface MaterialCutGroup {
+  groupKey: string;
+  materialName: string;
+  catalogItemId: string | null;
+  lotNumber?: string;
+  rollWidthM: number;
+  rollLengthM: number;
+  patternRepeatM: number;
+  cuttingAllowanceM: number;
+  pileConstraint: string;
+  materialPricePerM2: number;
+  roomIds: string[];
+  netAreaM2: number;
+  orderedAreaM2: number;
+  wasteAreaM2: number;
+  wastePct: number;
+  rollsNeeded: number;
+  materialCost: number;
+  patternMatchStatus: PatternMatchStatus;
+  rolls: RollPackEntry[];
+  warnings: string[];
 }
 
 export interface RoomCutPlan {
@@ -242,6 +326,11 @@ export interface RoomCutPlan {
   rollWidthM: number;
   rollLengthM: number;
   rollsNeeded: number;
+  materialKey?: string;
+  materialName?: string;
+  materialPricePerM2?: number;
+  lotNumber?: string;
+  patternMatchStatus?: PatternMatchStatus;
   strips: CutStripPiece[];
   warnings: string[];
   isValid?: boolean;
@@ -250,6 +339,8 @@ export interface RoomCutPlan {
 export interface ProjectCuttingSummary {
   rooms: RoomCutPlan[];
   allPieces: CutStripPiece[];
+  rollPacks?: RollPackEntry[];
+  materialGroups?: MaterialCutGroup[];
   totalNetAreaM2: number;
   totalOrderedAreaM2: number;
   totalWasteAreaM2: number;
@@ -270,6 +361,7 @@ export interface PricingInput {
   vatRatePct: number;
   hasRooms: boolean;
   extraFixedCost?: number;
+  materialCostOverride?: number;
 }
 
 export interface PricingSummary {
@@ -351,6 +443,49 @@ export interface ScheduleRecord {
   createdAt: string;
 }
 
+export type GalleryTemplate = 'dark_showroom' | 'light_gallery' | 'studio_neutral';
+
+export type GalleryScaleMode = 'repeat_cm' | 'repeat_count';
+
+export type GalleryPatternOrientation = 0 | 90 | 180 | 270;
+
+export interface GalleryCropRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface RollGalleryItem {
+  id: string;
+  name: string;
+  catalogItemId: string | null;
+  imageUrl: string;
+  heightM: number;
+  diameterCm: number;
+  scaleMode: GalleryScaleMode;
+  repeatWidthCm: number;
+  repeatLengthCm: number;
+  repeatCountVertical: number;
+  aspectLocked: boolean;
+  orientationDeg: GalleryPatternOrientation;
+  wrapStartAngleDeg: number;
+  isSeamless: boolean;
+  cropRect?: GalleryCropRect;
+}
+
+export interface RollGalleryState {
+  collectionName: string;
+  template: GalleryTemplate;
+  spacingCm: number;
+  showCollectionTitle: boolean;
+  showHeightIndicator: boolean;
+  showMaterialNames: boolean;
+  selectedRollId: string | null;
+  rolls: RollGalleryItem[];
+  updatedAt: string;
+}
+
 export interface BackupEnvelope {
   app: 'FloorPulse AI';
   schemaVersion: 2;
@@ -363,6 +498,7 @@ export interface BackupEnvelope {
     customScenes: RoomScene[];
     schedules: ScheduleRecord[];
     studio: StudioState;
+    gallery?: RollGalleryState;
   };
 }
 

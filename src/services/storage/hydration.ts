@@ -1,10 +1,12 @@
 import {
   CatalogItem,
   ProjectRecord,
+  RollGalleryState,
   RoomScene,
   ScheduleRecord,
   StudioState,
 } from '../../types';
+import { createInitialRollGalleryState } from '../../engines/gallery/rollGalleryMath';
 import {
   createInitialStudioState,
   createSeedProjects,
@@ -15,6 +17,7 @@ import {
   validateCatalogObj,
   validateCustomSceneObj,
   validateProjectObj,
+  validateRollGalleryState,
   validateScheduleObj,
   validateStudioState,
 } from '../backup/backupService';
@@ -33,6 +36,7 @@ export interface RawHydrationResults {
   customScenes: RawStorageEntry;
   schedules: RawStorageEntry;
   studio: RawStorageEntry;
+  gallery?: RawStorageEntry;
 }
 
 export interface ResolvedHydrationState {
@@ -42,6 +46,7 @@ export interface ResolvedHydrationState {
   customScenes: RoomScene[];
   schedules: ScheduleRecord[];
   studio: StudioState;
+  gallery: RollGalleryState;
   /** Keys to persist on genuine first launch only (never overwrites existing [] or corrupt data). */
   seedWrites: Record<string, unknown>;
   /** Keys whose stored value failed validation and was preserved untouched in IndexedDB. */
@@ -50,6 +55,8 @@ export interface ResolvedHydrationState {
   errors: string[];
   /** When true, debounced studio auto-save must NOT overwrite the existing stored studio record. */
   preserveStoredStudio: boolean;
+  /** When true, debounced gallery auto-save must NOT overwrite the existing stored gallery record. */
+  preserveStoredGallery: boolean;
 }
 
 function resolveArrayCollection<T>(
@@ -189,6 +196,29 @@ export function resolveHydrationState(raw: RawHydrationResults): ResolvedHydrati
     }
   }
 
+  let gallery: RollGalleryState;
+  let preserveStoredGallery = false;
+  if (!raw.gallery) {
+    gallery = createInitialRollGalleryState(5);
+  } else if (!raw.gallery.ok) {
+    errors.push(raw.gallery.error ?? 'تعذر قراءة معرض الرولات من التخزين المحلي.');
+    gallery = createInitialRollGalleryState(5);
+    preserveStoredGallery = true;
+  } else if (raw.gallery.data === undefined) {
+    gallery = createInitialRollGalleryState(5);
+    seedWrites[STORAGE_KEYS.gallery] = gallery;
+  } else {
+    const validatedGallery = validateRollGalleryState(raw.gallery.data);
+    if (validatedGallery) {
+      gallery = validatedGallery;
+    } else {
+      corruptKeys.push(STORAGE_KEYS.gallery);
+      errors.push('بيانات معرض الرولات المخزنة مسبقاً تالفة أو غير صالحة. تم تشغيل حالة آمنة مؤقتة دون حذف السجل الأصلي.');
+      gallery = createInitialRollGalleryState(5);
+      preserveStoredGallery = true;
+    }
+  }
+
   return {
     projects,
     activeProjectId,
@@ -196,9 +226,11 @@ export function resolveHydrationState(raw: RawHydrationResults): ResolvedHydrati
     customScenes,
     schedules,
     studio,
+    gallery,
     seedWrites,
     corruptKeys,
     errors,
     preserveStoredStudio,
+    preserveStoredGallery,
   };
 }

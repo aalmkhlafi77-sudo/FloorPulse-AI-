@@ -73,6 +73,16 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
   const [cutLen, setCutLen] = useState('0');
   const [cutWid, setCutWid] = useState('0');
   const [pileOverride, setPileOverride] = useState<'inherit' | PileDirection>('inherit');
+  const [roomCustomMatOpen, setRoomCustomMatOpen] = useState(false);
+  const [roomCatalogId, setRoomCatalogId] = useState<string>('');
+  const [roomMaterialName, setRoomMaterialName] = useState<string>('');
+  const [roomPriceM2, setRoomPriceM2] = useState<string>('');
+  const [roomRollWid, setRoomRollWid] = useState<string>('');
+  const [roomRollLen, setRoomRollLen] = useState<string>('');
+  const [roomRepeatM, setRoomRepeatM] = useState<string>('');
+  const [roomPatternOffsetM, setRoomPatternOffsetM] = useState<string>('');
+  const [roomLotNumber, setRoomLotNumber] = useState<string>('');
+  const [roomAllowSeams, setRoomAllowSeams] = useState<'inherit' | 'yes' | 'no'>('inherit');
   const [colCount, setColCount] = useState('0');
   const [colArea, setColArea] = useState('0.36');
   const [rugShape, setRugShape] = useState<AreaRugShape>('rect');
@@ -196,6 +206,16 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
     setCutLen('0');
     setCutWid('0');
     setPileOverride('inherit');
+    setRoomCustomMatOpen(false);
+    setRoomCatalogId('');
+    setRoomMaterialName('');
+    setRoomPriceM2('');
+    setRoomRollWid('');
+    setRoomRollLen('');
+    setRoomRepeatM('');
+    setRoomPatternOffsetM('');
+    setRoomLotNumber('');
+    setRoomAllowSeams('inherit');
     setColCount('0');
     setColArea('0.36');
     setRugShape('rect');
@@ -212,6 +232,27 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
     setCutLen(String(r.cutLengthM));
     setCutWid(String(r.cutWidthM));
     setPileOverride(r.pileDirectionOverride ?? 'inherit');
+    const hasCustomMat = Boolean(
+      r.catalogItemId ||
+      r.materialName ||
+      r.materialPricePerM2 !== undefined ||
+      r.rollWidthM !== undefined ||
+      r.rollLengthM !== undefined ||
+      r.patternRepeatM !== undefined ||
+      r.patternStartOffsetM !== undefined ||
+      r.lotNumber ||
+      r.allowSeams !== undefined,
+    );
+    setRoomCustomMatOpen(hasCustomMat);
+    setRoomCatalogId(r.catalogItemId ?? '');
+    setRoomMaterialName(r.materialName ?? '');
+    setRoomPriceM2(r.materialPricePerM2 !== undefined ? String(r.materialPricePerM2) : '');
+    setRoomRollWid(r.rollWidthM !== undefined ? String(r.rollWidthM) : '');
+    setRoomRollLen(r.rollLengthM !== undefined ? String(r.rollLengthM) : '');
+    setRoomRepeatM(r.patternRepeatM !== undefined ? String(r.patternRepeatM) : '');
+    setRoomPatternOffsetM(r.patternStartOffsetM !== undefined ? String(r.patternStartOffsetM) : '');
+    setRoomLotNumber(r.lotNumber ?? '');
+    setRoomAllowSeams(r.allowSeams === undefined ? 'inherit' : r.allowSeams ? 'yes' : 'no');
     setColCount(String(r.columnCount ?? 0));
     setColArea(String(r.columnAreaM2 ?? 0.36));
     setRugShape(r.rugShape ?? 'rect');
@@ -291,6 +332,66 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
       validQty = parsedQty;
     }
 
+    let customPrice: number | undefined;
+    let customRollW: number | undefined;
+    let customRollL: number | undefined;
+    let customRepeat: number | undefined;
+    let customOffset: number | undefined;
+    if (system === 'roll' || system === 'mosque') {
+      if (roomPriceM2.trim() !== '') {
+        const pNum = parseStrictNumber(roomPriceM2);
+        if (pNum === null || pNum < 0) {
+          setFormError('رفض الإدخال: سعر الخامة للغرفة يجب أن يكون رقماً غير سالب.');
+          return;
+        }
+        customPrice = pNum;
+      }
+      if (roomRollWid.trim() !== '') {
+        const wNum = parseStrictNumber(roomRollWid);
+        if (wNum === null) {
+          setFormError('رفض الإدخال: عرض الرول المخصص غير صالح.');
+          return;
+        }
+        customRollW = wNum;
+      }
+      if (roomRollLen.trim() !== '') {
+        const lNum = parseStrictNumber(roomRollLen);
+        if (lNum === null) {
+          setFormError('رفض الإدخال: طول الرول المخصص غير صالح.');
+          return;
+        }
+        customRollL = lNum;
+      }
+      if (roomRepeatM.trim() !== '') {
+        const repNum = parseStrictNumber(roomRepeatM);
+        if (repNum === null) {
+          setFormError('رفض الإدخال: تكرار النقشة المخصص غير صالح.');
+          return;
+        }
+        customRepeat = repNum;
+      }
+      if (roomPatternOffsetM.trim() !== '') {
+        const offNum = parseStrictNumber(roomPatternOffsetM);
+        if (offNum === null || offNum < 0 || offNum > CUTTING_LIMITS.MAX_PATTERN_REPEAT_M) {
+          setFormError('رفض الإدخال: نقطة بدء النقشة يجب أن تكون رقماً غير سالب.');
+          return;
+        }
+        customOffset = offNum;
+      }
+      if (customRollW !== undefined || customRollL !== undefined || customRepeat !== undefined) {
+        const rCheck = validateRollConfig({
+          rollWidthM: customRollW ?? activeProject.config.rollWidthM,
+          rollLengthM: customRollL ?? activeProject.config.rollLengthM,
+          patternRepeatM: customRepeat ?? activeProject.config.patternRepeatM,
+          cuttingAllowanceM: activeProject.config.cuttingAllowanceM,
+        });
+        if (!rCheck.ok) {
+          setFormError(rCheck.error ?? 'إعدادات الرول المخصصة للغرفة غير صالحة.');
+          return;
+        }
+      }
+    }
+
     setFormError(null);
     setDiagnosticPreview(false);
     const payload: RoomInput = {
@@ -303,6 +404,15 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
       cutWidthM: effectiveShape === 'lshape' ? cWid : 0,
       flooringSystem: system,
       pileDirectionOverride: pileOverride === 'inherit' ? undefined : pileOverride,
+      catalogItemId: roomCatalogId || undefined,
+      materialName: roomMaterialName.trim() || undefined,
+      materialPricePerM2: customPrice,
+      rollWidthM: customRollW,
+      rollLengthM: customRollL,
+      patternRepeatM: customRepeat,
+      patternStartOffsetM: customOffset,
+      lotNumber: roomLotNumber.trim() || undefined,
+      allowSeams: roomAllowSeams === 'inherit' ? undefined : roomAllowSeams === 'yes',
       columnCount: validCols,
       columnAreaM2: validColArea,
       rugShape: system === 'area_rug' ? rugShape : undefined,
@@ -993,6 +1103,130 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
             </div>
           )}
 
+          {(system === 'roll' || system === 'mosque') && (
+            <div className="rounded-xl border border-[var(--fp-border)] bg-[var(--fp-panel)]/60 p-2.5 space-y-2">
+              <button
+                type="button"
+                data-testid="toggle-room-material-override"
+                onClick={() => setRoomCustomMatOpen((v) => !v)}
+                className="flex w-full items-center justify-between text-xs font-bold text-[var(--fp-cyan)]"
+              >
+                <span>تخصيص خامة / سعر / تشغيلة / نقشة لهذه الغرفة (اختياري لتعدد الخامات)</span>
+                <span className="text-[11px] text-[var(--fp-muted)]">{roomCustomMatOpen ? 'إخفاء' : 'فتح'}</span>
+              </button>
+
+              {roomCustomMatOpen && (
+                <div className="grid grid-cols-2 gap-2.5 pt-1 md:grid-cols-4">
+                  <label className="space-y-1">
+                    <span className="text-[10px] font-semibold text-[var(--fp-muted)]">اختيار من الكتالوج</span>
+                    <select
+                      value={roomCatalogId}
+                      data-testid="room-catalog-select"
+                      onChange={(e) => {
+                        const cid = e.target.value;
+                        setRoomCatalogId(cid);
+                        const found = store.catalog.find((c) => c.id === cid);
+                        if (found) {
+                          setRoomMaterialName(found.name);
+                          setRoomPriceM2(String(found.pricePerM2));
+                          setRoomRollWid(String(found.rollWidthM));
+                          setRoomRollLen(String(found.rollLengthM));
+                          setRoomRepeatM(String(found.patternRepeatM));
+                        }
+                      }}
+                      className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-surface)] px-2 py-1.5 text-xs"
+                    >
+                      <option value="">خامة المشروع الافتراضية</option>
+                      {store.catalog.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name} ({c.pricePerM2} SAR)
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[10px] font-semibold text-[var(--fp-muted)]">اسم الخامة</span>
+                    <input
+                      type="text"
+                      value={roomMaterialName}
+                      onChange={(e) => setRoomMaterialName(e.target.value)}
+                      placeholder="اختياري"
+                      className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-surface)] px-2 py-1.5 text-xs"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[10px] font-semibold text-[var(--fp-muted)]">سعر الغرفة (SAR/m²)</span>
+                    <EnglishNumberInput
+                      value={roomPriceM2}
+                      onValueChange={setRoomPriceM2}
+                      placeholder={String(activeProject.config.materialPricePerM2)}
+                      data-testid="room-price-input"
+                      className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-surface)] px-2 py-1.5 text-xs font-num"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[10px] font-semibold text-[var(--fp-muted)]">رقم التشغيلة (Lot)</span>
+                    <input
+                      type="text"
+                      value={roomLotNumber}
+                      onChange={(e) => setRoomLotNumber(e.target.value)}
+                      placeholder="مثال: LOT-2026A"
+                      className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-surface)] px-2 py-1.5 text-xs font-num"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[10px] font-semibold text-[var(--fp-muted)]">عرض الرول (m)</span>
+                    <EnglishNumberInput
+                      value={roomRollWid}
+                      onValueChange={setRoomRollWid}
+                      placeholder={String(activeProject.config.rollWidthM)}
+                      className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-surface)] px-2 py-1.5 text-xs font-num"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[10px] font-semibold text-[var(--fp-muted)]">طول الرول (m)</span>
+                    <EnglishNumberInput
+                      value={roomRollLen}
+                      onValueChange={setRoomRollLen}
+                      placeholder={String(activeProject.config.rollLengthM)}
+                      className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-surface)] px-2 py-1.5 text-xs font-num"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[10px] font-semibold text-[var(--fp-muted)]">تكرار النقشة (m)</span>
+                    <EnglishNumberInput
+                      value={roomRepeatM}
+                      onValueChange={setRoomRepeatM}
+                      placeholder={String(activeProject.config.patternRepeatM)}
+                      className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-surface)] px-2 py-1.5 text-xs font-num"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[10px] font-semibold text-[var(--fp-muted)]">بداية النقشة / الوصلة (m)</span>
+                    <EnglishNumberInput
+                      value={roomPatternOffsetM}
+                      onValueChange={setRoomPatternOffsetM}
+                      placeholder="اختياري"
+                      className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-surface)] px-2 py-1.5 text-xs font-num"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[10px] font-semibold text-[var(--fp-muted)]">الوصلات الطولية</span>
+                    <select
+                      value={roomAllowSeams}
+                      onChange={(e) => setRoomAllowSeams(e.target.value as 'inherit' | 'yes' | 'no')}
+                      className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-surface)] px-2 py-1.5 text-xs"
+                    >
+                      <option value="inherit">تبع إعداد المشروع</option>
+                      <option value="yes">مسموح بالوصلات</option>
+                      <option value="no">منع الوصلات الطولية</option>
+                    </select>
+                  </label>
+                </div>
+              )}
+            </div>
+          )}
+
           {formError && (
             <div
               role="alert"
@@ -1057,8 +1291,17 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
                     <tr key={r.id} className={`hover:bg-slate-500/5 ${editingRoomId === r.id ? 'bg-amber-500/10' : ''}`}>
                       <td className="px-4 py-2.5 font-bold">
                         {r.name}
-                        {r.materialName && (
-                          <div className="text-[10px] font-normal text-[var(--fp-muted)]">{r.materialName}</div>
+                        {(r.materialName || r.materialPricePerM2 !== undefined || r.lotNumber) && (
+                          <div className="text-[10px] font-normal text-[var(--fp-muted)]">
+                            {r.materialName || 'خامة مخصصة'}
+                            {r.materialPricePerM2 !== undefined ? ` · ${formatNum(r.materialPricePerM2, 2)} SAR/m²` : ''}
+                            {r.lotNumber ? ` · LOT ${r.lotNumber}` : ''}
+                          </div>
+                        )}
+                        {rp?.patternMatchStatus === 'needs_field_check' && (
+                          <div className="text-[10px] font-semibold text-amber-400">
+                            مطابقة النقشة تحتاج تحققًا ميدانيًا
+                          </div>
                         )}
                         {r.pileDirectionOverride && (
                           <div className="text-[10px] font-normal text-[var(--fp-cyan)]">
@@ -1287,10 +1530,14 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
 
           <div className="rounded-xl border border-[var(--fp-border)] bg-[var(--fp-surface-alt)] p-3">
             <div className="text-[11px] text-[var(--fp-muted)]">قيمة الخامة</div>
-            <div className="mt-1 font-num text-base font-bold">
+            <div className="mt-1 font-num text-base font-bold" data-testid="material-cost-kpi">
               {isBlocked ? 'موقوف' : formatCurrency(pricingSummary.materialCost)}
             </div>
-            <div className="mt-0.5 text-[10px] text-[var(--fp-muted)]">{activeProject.config.materialPricePerM2} SAR/m²</div>
+            <div className="mt-0.5 text-[10px] text-[var(--fp-muted)]">
+              {(cuttingSummary.materialGroups?.length ?? 0) > 1
+                ? `مجمّع لعدد ${cuttingSummary.materialGroups?.length} خامات`
+                : `${cuttingSummary.materialGroups?.[0]?.materialPricePerM2 ?? activeProject.config.materialPricePerM2} SAR/m²`}
+            </div>
           </div>
           <div className="rounded-xl border border-[var(--fp-border)] bg-[var(--fp-surface-alt)] p-3">
             <div className="text-[11px] text-[var(--fp-muted)]">اللباد + التركيب</div>
@@ -1330,6 +1577,80 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
             </div>
           </div>
         </div>
+
+        {/* Multi-Material Groups & Physical Roll Packing Summary */}
+        {(system === 'roll' || system === 'mosque') &&
+          !isBlocked &&
+          ((cuttingSummary.materialGroups?.length ?? 0) > 0 || (cuttingSummary.rollPacks?.length ?? 0) > 0) && (
+            <div className="grid grid-cols-1 gap-3 border-t border-[var(--fp-border)] pt-3 lg:grid-cols-2">
+              {cuttingSummary.materialGroups && cuttingSummary.materialGroups.length > 0 && (
+                <div
+                  data-testid="material-groups-summary"
+                  className="rounded-xl border border-[var(--fp-border)] bg-[var(--fp-panel)]/70 p-3 space-y-2"
+                >
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-xs font-bold text-[var(--fp-gold)]">
+                      توزيع الخامات ومجموعات القص ({cuttingSummary.materialGroups.length})
+                    </h4>
+                  </div>
+                  <div className="space-y-1.5 text-[11px]">
+                    {cuttingSummary.materialGroups.map((grp) => (
+                      <div
+                        key={grp.groupKey}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--fp-border)] bg-[var(--fp-surface)] px-2.5 py-1.5"
+                      >
+                        <div>
+                          <div className="font-bold text-[var(--fp-text)]">
+                            {grp.materialName}
+                            {grp.lotNumber ? <span className="mr-1.5 font-num text-[10px] text-[var(--fp-cyan)]">LOT {grp.lotNumber}</span> : null}
+                          </div>
+                          <div className="text-[10px] text-[var(--fp-muted)] font-num">
+                            رول {grp.rollWidthM}×{grp.rollLengthM}m · {grp.rollsNeeded} رول · {formatArea(grp.orderedAreaM2)}
+                          </div>
+                        </div>
+                        <div className="text-left font-num">
+                          <div className="font-bold text-[var(--fp-gold)]">{formatCurrency(grp.materialCost)}</div>
+                          <div className="text-[10px] text-[var(--fp-muted)]">{formatNum(grp.materialPricePerM2, 2)} SAR/m²</div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {cuttingSummary.rollPacks && cuttingSummary.rollPacks.length > 0 && (
+                <div
+                  data-testid="roll-packs-summary"
+                  className="rounded-xl border border-[var(--fp-border)] bg-[var(--fp-panel)]/70 p-3 space-y-2"
+                >
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-xs font-bold text-[var(--fp-cyan)]">
+                      تفاصيل تجميع الرولات والذيل المتبقي ({cuttingSummary.rollPacks.length} رول)
+                    </h4>
+                  </div>
+                  <div className="space-y-1.5 text-[11px] max-h-44 overflow-y-auto fp-scroll">
+                    {cuttingSummary.rollPacks.map((rp) => (
+                      <div
+                        key={rp.rollNumber}
+                        className="flex items-center justify-between gap-2 rounded-lg border border-[var(--fp-border)] bg-[var(--fp-surface)] px-2.5 py-1.5 font-num"
+                      >
+                        <div>
+                          <span className="font-bold text-[var(--fp-gold)]">رول #{rp.rollNumber}</span>
+                          <span className="mx-1.5 text-[var(--fp-muted)]">·</span>
+                          <span className="text-[var(--fp-text)]">{rp.materialName}</span>
+                          {rp.lotNumber && <span className="mr-1.5 text-[10px] text-[var(--fp-cyan)]">[{rp.lotNumber}]</span>}
+                        </div>
+                        <div className="text-left">
+                          <span>مستخدم {formatNum(rp.usedLengthM)} / {formatNum(rp.rollLengthM)} m</span>
+                          <span className="mr-2 text-[var(--fp-cyan)]">· المتبقي {formatNum(rp.tailLengthM)} m</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
         <div className="flex items-center gap-2 text-[11px] text-emerald-400">
           <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />

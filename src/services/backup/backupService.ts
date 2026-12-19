@@ -5,12 +5,18 @@ import {
   CatalogItem,
   CompareMode,
   FlooringSystem,
+  GalleryCropRect,
+  GalleryPatternOrientation,
+  GalleryScaleMode,
+  GalleryTemplate,
   LayingMode,
   MaterialLayerConfig,
   PieceStatus,
   PileDirection,
   Point2D,
   ProjectRecord,
+  RollGalleryItem,
+  RollGalleryState,
   RoomInput,
   RoomScene,
   RoomShape,
@@ -20,6 +26,7 @@ import {
   StudioState,
   TilePattern,
 } from '../../types';
+import { GALLERY_LIMITS } from '../../engines/gallery/rollGalleryMath';
 import { createInitialStudioState } from '../../data/seed';
 import {
   CUTTING_LIMITS,
@@ -57,6 +64,9 @@ const VALID_RUG_FINISHINGS: RugFinishingType[] = ['none', 'overlock', 'binding',
 const VALID_COMPARE_MODES: CompareMode[] = ['before_after', 'two_models', 'side_by_side', 'single'];
 const VALID_BLEND_MODES: BlendModeOption[] = ['multiply', 'soft-light', 'source-over'];
 const VALID_ROOM_SHAPES: RoomShape[] = ['rect', 'lshape'];
+const VALID_GALLERY_TEMPLATES: GalleryTemplate[] = ['dark_showroom', 'light_gallery', 'studio_neutral'];
+const VALID_GALLERY_SCALE_MODES: GalleryScaleMode[] = ['repeat_cm', 'repeat_count'];
+const VALID_GALLERY_ORIENTATIONS: GalleryPatternOrientation[] = [0, 90, 180, 270];
 
 const MAX_POLY_POINTS = 200;
 const MAX_STUDIO_PROPS = 150;
@@ -142,6 +152,18 @@ function validateMaterialLayerObj(raw: unknown): MaterialLayerConfig | null {
   if (raw.tileWidthM !== undefined) {
     if (!isFinitePositive(raw.tileWidthM)) return null;
     layer.tileWidthM = raw.tileWidthM;
+  }
+  if (raw.repeatWidthCm !== undefined) {
+    if (!isFinitePositive(raw.repeatWidthCm) || raw.repeatWidthCm < 5 || raw.repeatWidthCm > 1000) return null;
+    layer.repeatWidthCm = raw.repeatWidthCm;
+  }
+  if (raw.repeatLengthCm !== undefined) {
+    if (!isFinitePositive(raw.repeatLengthCm) || raw.repeatLengthCm < 5 || raw.repeatLengthCm > 1000) return null;
+    layer.repeatLengthCm = raw.repeatLengthCm;
+  }
+  if (raw.repeatAspectLocked !== undefined) {
+    if (typeof raw.repeatAspectLocked !== 'boolean') return null;
+    layer.repeatAspectLocked = raw.repeatAspectLocked;
   }
   if (raw.tilePattern !== undefined) {
     if (!VALID_TILE_PATTERNS.includes(raw.tilePattern as TilePattern)) return null;
@@ -381,6 +403,50 @@ export function validateRoomObj(raw: unknown): RoomInput | null {
     if (!isFinitePositive(raw.mosqueRowWidthM) || raw.mosqueRowWidthM < 0.9 || raw.mosqueRowWidthM > 2.0) return null;
     room.mosqueRowWidthM = raw.mosqueRowWidthM;
   }
+  if (raw.rollWidthM !== undefined) {
+    if (!isFinitePositive(raw.rollWidthM) || raw.rollWidthM < CUTTING_LIMITS.MIN_ROLL_WIDTH_M || raw.rollWidthM > CUTTING_LIMITS.MAX_ROLL_WIDTH_M) {
+      return null;
+    }
+    room.rollWidthM = raw.rollWidthM;
+  }
+  if (raw.rollLengthM !== undefined) {
+    if (!isFinitePositive(raw.rollLengthM) || raw.rollLengthM < CUTTING_LIMITS.MIN_ROLL_LENGTH_M || raw.rollLengthM > CUTTING_LIMITS.MAX_ROLL_LENGTH_M) {
+      return null;
+    }
+    room.rollLengthM = raw.rollLengthM;
+  }
+  if (raw.patternRepeatM !== undefined) {
+    if (!isFiniteNonNegative(raw.patternRepeatM) || raw.patternRepeatM > CUTTING_LIMITS.MAX_PATTERN_REPEAT_M) return null;
+    room.patternRepeatM = raw.patternRepeatM;
+  }
+  if (raw.patternStartOffsetM !== undefined) {
+    if (!isFiniteNonNegative(raw.patternStartOffsetM) || raw.patternStartOffsetM > CUTTING_LIMITS.MAX_PATTERN_REPEAT_M) {
+      return null;
+    }
+    room.patternStartOffsetM = raw.patternStartOffsetM;
+  }
+  if (raw.cuttingAllowanceM !== undefined) {
+    if (!isFiniteNonNegative(raw.cuttingAllowanceM) || raw.cuttingAllowanceM > CUTTING_LIMITS.MAX_CUTTING_ALLOWANCE_M) {
+      return null;
+    }
+    room.cuttingAllowanceM = raw.cuttingAllowanceM;
+  }
+  if (raw.materialPricePerM2 !== undefined) {
+    if (!isFiniteNonNegative(raw.materialPricePerM2)) return null;
+    room.materialPricePerM2 = raw.materialPricePerM2;
+  }
+  if (raw.lotNumber !== undefined) {
+    if (!isSafeString(raw.lotNumber, 80)) return null;
+    room.lotNumber = raw.lotNumber;
+  }
+  if (raw.allowAutoRotate !== undefined) {
+    if (typeof raw.allowAutoRotate !== 'boolean') return null;
+    room.allowAutoRotate = raw.allowAutoRotate;
+  }
+  if (raw.allowSeams !== undefined) {
+    if (typeof raw.allowSeams !== 'boolean') return null;
+    room.allowSeams = raw.allowSeams;
+  }
 
   return room;
 }
@@ -530,6 +596,127 @@ export function validateScheduleObj(raw: unknown): ScheduleRecord | null {
     status:
       raw.status === 'في الموقع' || raw.status === 'مكتمل' || raw.status === 'مؤجل' ? raw.status : 'مجدول',
     createdAt: isSafeString(raw.createdAt, 60) ? raw.createdAt : new Date().toISOString(),
+  };
+}
+
+function validateGalleryCropRect(raw: unknown): GalleryCropRect | null {
+  if (!isObject(raw)) return null;
+  if (!isFiniteNumber(raw.x) || !isFiniteNumber(raw.y) || !isFiniteNumber(raw.width) || !isFiniteNumber(raw.height)) {
+    return null;
+  }
+  if (raw.x < 0 || raw.y < 0 || raw.width <= 0.01 || raw.height <= 0.01) return null;
+  if (raw.x + raw.width > 1.0001 || raw.y + raw.height > 1.0001) return null;
+  return {
+    x: raw.x,
+    y: raw.y,
+    width: Math.min(1 - raw.x, raw.width),
+    height: Math.min(1 - raw.y, raw.height),
+  };
+}
+
+function validateRollGalleryItem(raw: unknown): RollGalleryItem | null {
+  if (!isObject(raw)) return null;
+  if (!isSafeString(raw.id, 120) || !raw.id) return null;
+  if (!isSafeString(raw.name, 200)) return null;
+  const catalogItemId =
+    raw.catalogItemId === null
+      ? null
+      : isSafeString(raw.catalogItemId, 120) && raw.catalogItemId
+        ? raw.catalogItemId
+        : undefined;
+  if (catalogItemId === undefined) return null;
+  if (!isAllowedImageSource(raw.imageUrl, { allowEmpty: false })) return null;
+  if (!isFiniteNumber(raw.heightM) || raw.heightM < GALLERY_LIMITS.MIN_HEIGHT_M || raw.heightM > GALLERY_LIMITS.MAX_HEIGHT_M) {
+    return null;
+  }
+  if (!isFiniteNumber(raw.diameterCm) || raw.diameterCm < GALLERY_LIMITS.MIN_DIAMETER_CM || raw.diameterCm > GALLERY_LIMITS.MAX_DIAMETER_CM) {
+    return null;
+  }
+  if (!VALID_GALLERY_SCALE_MODES.includes(raw.scaleMode as GalleryScaleMode)) return null;
+  if (!isFiniteNumber(raw.repeatWidthCm) || raw.repeatWidthCm < GALLERY_LIMITS.MIN_REPEAT_CM || raw.repeatWidthCm > GALLERY_LIMITS.MAX_REPEAT_CM) {
+    return null;
+  }
+  if (!isFiniteNumber(raw.repeatLengthCm) || raw.repeatLengthCm < GALLERY_LIMITS.MIN_REPEAT_CM || raw.repeatLengthCm > GALLERY_LIMITS.MAX_REPEAT_CM) {
+    return null;
+  }
+  if (
+    !isFiniteNumber(raw.repeatCountVertical) ||
+    raw.repeatCountVertical < GALLERY_LIMITS.MIN_REPEAT_COUNT ||
+    raw.repeatCountVertical > GALLERY_LIMITS.MAX_REPEAT_COUNT
+  ) {
+    return null;
+  }
+  if (typeof raw.aspectLocked !== 'boolean') return null;
+  if (!VALID_GALLERY_ORIENTATIONS.includes(raw.orientationDeg as GalleryPatternOrientation)) return null;
+  if (!isFiniteNumber(raw.wrapStartAngleDeg) || Math.abs(raw.wrapStartAngleDeg) > 720) return null;
+  if (typeof raw.isSeamless !== 'boolean') return null;
+
+  let cropRect: GalleryCropRect | undefined;
+  if (raw.cropRect !== undefined) {
+    const validatedCrop = validateGalleryCropRect(raw.cropRect);
+    if (!validatedCrop) return null;
+    cropRect = validatedCrop;
+  }
+
+  return {
+    id: raw.id,
+    name: raw.name,
+    catalogItemId,
+    imageUrl: raw.imageUrl,
+    heightM: raw.heightM,
+    diameterCm: raw.diameterCm,
+    scaleMode: raw.scaleMode as GalleryScaleMode,
+    repeatWidthCm: raw.repeatWidthCm,
+    repeatLengthCm: raw.repeatLengthCm,
+    repeatCountVertical: raw.repeatCountVertical,
+    aspectLocked: raw.aspectLocked,
+    orientationDeg: raw.orientationDeg as GalleryPatternOrientation,
+    wrapStartAngleDeg: raw.wrapStartAngleDeg,
+    isSeamless: raw.isSeamless,
+    ...(cropRect ? { cropRect } : {}),
+  };
+}
+
+export function validateRollGalleryState(raw: unknown): RollGalleryState | null {
+  if (!isObject(raw)) return null;
+  if (!isSafeString(raw.collectionName, 200)) return null;
+  if (!VALID_GALLERY_TEMPLATES.includes(raw.template as GalleryTemplate)) return null;
+  if (
+    !isFiniteNumber(raw.spacingCm) ||
+    raw.spacingCm < GALLERY_LIMITS.MIN_SPACING_CM ||
+    raw.spacingCm > GALLERY_LIMITS.MAX_SPACING_CM
+  ) {
+    return null;
+  }
+  if (typeof raw.showCollectionTitle !== 'boolean') return null;
+  if (typeof raw.showHeightIndicator !== 'boolean') return null;
+  if (typeof raw.showMaterialNames !== 'boolean') return null;
+  const selectedRollId =
+    raw.selectedRollId === null
+      ? null
+      : isSafeString(raw.selectedRollId, 120) && raw.selectedRollId
+        ? raw.selectedRollId
+        : undefined;
+  if (selectedRollId === undefined) return null;
+  if (!Array.isArray(raw.rolls) || raw.rolls.length > GALLERY_LIMITS.MAX_ROLLS) return null;
+  const rolls: RollGalleryItem[] = [];
+  for (const item of raw.rolls) {
+    const valid = validateRollGalleryItem(item);
+    if (!valid) return null;
+    rolls.push(valid);
+  }
+  if (!isSafeString(raw.updatedAt, 60) || !raw.updatedAt) return null;
+
+  return {
+    collectionName: raw.collectionName,
+    template: raw.template as GalleryTemplate,
+    spacingCm: raw.spacingCm,
+    showCollectionTitle: raw.showCollectionTitle,
+    showHeightIndicator: raw.showHeightIndicator,
+    showMaterialNames: raw.showMaterialNames,
+    selectedRollId,
+    rolls,
+    updatedAt: raw.updatedAt,
   };
 }
 
@@ -846,6 +1033,19 @@ export function parseAndValidateBackup(jsonText: string): ParsedBackupResult {
         ? d.activeProjectId
         : projects[0]?.id ?? null;
 
+    // Gallery is optional for backward compatibility with older v2 backups.
+    let gallery: RollGalleryState | undefined;
+    if (d.gallery !== undefined) {
+      const validGallery = validateRollGalleryState(d.gallery);
+      if (!validGallery) {
+        return {
+          ok: false,
+          error: 'بيانات معرض الرولات (gallery) غير صالحة أو تحتوي على صور غير مصرح بها. أُلغيت الاستعادة لحماية بياناتك الحالية.',
+        };
+      }
+      gallery = validGallery;
+    }
+
     return {
       ok: true,
       migratedFrom: null,
@@ -861,6 +1061,7 @@ export function parseAndValidateBackup(jsonText: string): ParsedBackupResult {
           customScenes,
           schedules,
           studio,
+          ...(gallery ? { gallery } : {}),
         },
       },
     };
@@ -984,13 +1185,17 @@ export function serializeAndValidateBackup(envelope: BackupEnvelope): Serialized
  * Existing data remains completely untouched if validation or commit fails.
  */
 export async function commitBackupAtomically(envelope: BackupEnvelope): Promise<{ ok: boolean; error?: string }> {
-  const res = await idbSetBatch({
+  const entries: Record<string, unknown> = {
     [STORAGE_KEYS.projects]: envelope.data.projects,
     [STORAGE_KEYS.activeProjectId]: envelope.data.activeProjectId,
     [STORAGE_KEYS.catalog]: envelope.data.catalog,
     [STORAGE_KEYS.customScenes]: envelope.data.customScenes,
     [STORAGE_KEYS.schedules]: envelope.data.schedules,
     [STORAGE_KEYS.studio]: envelope.data.studio,
-  });
+  };
+  if (envelope.data.gallery) {
+    entries[STORAGE_KEYS.gallery] = envelope.data.gallery;
+  }
+  const res = await idbSetBatch(entries);
   return res;
 }

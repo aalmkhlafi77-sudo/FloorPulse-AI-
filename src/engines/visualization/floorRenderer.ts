@@ -29,81 +29,123 @@ export interface RenderOptions {
 }
 
 /**
- * Generates an offscreen flat world-space texture canvas covering the room's
- * physical dimensions (length x width) with accurate tile repeat, rotation,
- * offset, mosque rows, or center-rug border margins.
+ * Resolves exact physical pattern repeat dimensions in meters from cm inputs
+ * (falling back cleanly to tileSizeM / tileWidthM) without forcing integer snaps.
+ */
+export function resolveLayerRepeatMeters(layer: MaterialLayerConfig): {
+  repeatWidthM: number;
+  repeatLengthM: number;
+} {
+  const fallbackLenM = Math.max(0.1, layer.tileSizeM);
+  const fallbackWidM = Math.max(0.1, layer.tileWidthM ?? fallbackLenM);
+  const repeatLengthM =
+    layer.repeatLengthCm && layer.repeatLengthCm > 0
+      ? Math.max(0.1, layer.repeatLengthCm / 100)
+      : fallbackLenM;
+  const repeatWidthM =
+    layer.repeatWidthCm && layer.repeatWidthCm > 0
+      ? Math.max(0.1, layer.repeatWidthCm / 100)
+      : layer.tileWidthM && layer.tileWidthM > 0
+        ? fallbackWidM
+        : repeatLengthM;
+  return { repeatWidthM, repeatLengthM };
+}
+
+interface FlatTextureSurface {
+  canvas: HTMLCanvasElement;
+  originX: number;
+  originY: number;
+  worldWidth: number;
+  worldHeight: number;
+}
+
+/**
+ * Generates a flat world-space texture surface covering `[uMin*1024 .. uMax*1024] x [vMin*1024 .. vMax*1024]`
+ * so carpet repeats keep their exact physical cm scale relative to `roomLengthM x roomWidthM`
+ * and terminate mid-repeat cleanly at partial edges without stretching or boundary seams.
  */
 function buildFlatTextureCanvas(
   texImg: HTMLImageElement | null,
   layer: MaterialLayerConfig,
   roomLengthM: number,
   roomWidthM: number,
-): HTMLCanvasElement | null {
+  uvBounds: { uMin: number; uMax: number; vMin: number; vMax: number } = { uMin: 0, uMax: 1, vMin: 0, vMax: 1 },
+): FlatTextureSurface | null {
   if (layer.layingMode === 'blank') return null;
 
-  const outW = 1024;
-  const outH = 1024;
+  const baseW = 1024;
+  const baseH = 1024;
+  const originX = uvBounds.uMin * baseW;
+  const originY = uvBounds.vMin * baseH;
+  const worldWidth = Math.max(baseW, (uvBounds.uMax - uvBounds.uMin) * baseW);
+  const worldHeight = Math.max(baseH, (uvBounds.vMax - uvBounds.vMin) * baseH);
+
+  // Cap offscreen backing size for GPU/memory safety while keeping crisp resolution
+  const resScale = Math.min(1, 2048 / Math.max(worldWidth, worldHeight));
+  const canvasW = Math.max(64, Math.round(worldWidth * resScale));
+  const canvasH = Math.max(64, Math.round(worldHeight * resScale));
+
   const canvas = document.createElement('canvas');
-  canvas.width = outW;
-  canvas.height = outH;
+  canvas.width = canvasW;
+  canvas.height = canvasH;
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
+
+  ctx.save();
+  ctx.scale(resScale, resScale);
+  ctx.translate(-originX, -originY);
 
   if (!texImg) {
     // Graceful fallback woven pattern if texture is still loading
     ctx.fillStyle = '#0F4C3A';
-    ctx.fillRect(0, 0, outW, outH);
+    ctx.fillRect(originX, originY, worldWidth, worldHeight);
     ctx.strokeStyle = 'rgba(245, 196, 81, 0.35)';
     ctx.lineWidth = 4;
-    for (let x = 0; x < outW; x += 64) {
+    const startGrid = Math.floor(originX / 64) * 64;
+    for (let x = startGrid; x < originX + worldWidth; x += 64) {
       ctx.beginPath();
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, outH);
+      ctx.moveTo(x, originY);
+      ctx.lineTo(x, originY + worldHeight);
       ctx.stroke();
     }
-    return canvas;
+    ctx.restore();
+    return { canvas, originX, originY, worldWidth, worldHeight };
   }
 
-  const tileM = Math.max(0.2, layer.tileSizeM);
-  const tileW_M = Math.max(0.2, layer.tileWidthM ?? tileM);
-  const pxPerM_X = outW / Math.max(1, roomWidthM);
-  const pxPerM_Y = outH / Math.max(1, roomLengthM);
-  let tileW = Math.max(32, pxPerM_X * tileW_M);
-  let tileH = Math.max(32, pxPerM_Y * tileM);
-
-  // Snap repeat count to an integer (even for alternating tile grids) when unrotated
-  // so CanvasPattern repeats seamlessly across expanded wall-to-wall floors.
-  if (layer.layingMode !== 'center_rug' && layer.rotationDeg === 0 && layer.skewX === 0) {
-    const rawCols = Math.max(1, Math.round(outW / tileW));
-    const rawRows = Math.max(1, Math.round(outH / tileH));
-    const needsEven = layer.layingMode === 'tiles_grid' && (layer.tilePattern ?? 'quarter_turn') !== 'monolithic';
-    const cols = needsEven ? Math.max(2, rawCols % 2 === 0 ? rawCols : rawCols + 1) : rawCols;
-    const rows = needsEven ? Math.max(2, rawRows % 2 === 0 ? rawRows : rawRows + 1) : rawRows;
-    tileW = outW / cols;
-    tileH = outH / rows;
-  }
+  const { repeatWidthM, repeatLengthM } = resolveLayerRepeatMeters(layer);
+  const pxPerM_X = baseW / Math.max(0.5, roomWidthM);
+  const pxPerM_Y = baseH / Math.max(0.5, roomLengthM);
+  // Strict physical sizing — NEVER snap repeats to integers
+  const tileW = Math.max(10, pxPerM_X * repeatWidthM);
+  const tileH = Math.max(10, pxPerM_Y * repeatLengthM);
 
   const patCanvas = document.createElement('canvas');
-  patCanvas.width = Math.max(16, Math.round(tileW));
-  patCanvas.height = Math.max(16, Math.round(tileH));
+  patCanvas.width = Math.max(8, Math.round(tileW));
+  patCanvas.height = Math.max(8, Math.round(tileH));
   const pCtx = patCanvas.getContext('2d');
-  if (!pCtx) return null;
+  if (!pCtx) {
+    ctx.restore();
+    return null;
+  }
   pCtx.drawImage(texImg, 0, 0, patCanvas.width, patCanvas.height);
 
   const pattern = ctx.createPattern(patCanvas, 'repeat');
-  if (!pattern) return null;
+  if (!pattern) {
+    ctx.restore();
+    return null;
+  }
 
   ctx.save();
   if (layer.layingMode === 'center_rug') {
     const m = Math.max(0.05, Math.min(0.32, layer.rugMarginRatio));
     const rw = layer.rugWidthM && layer.rugWidthM > 0
-      ? Math.min(outW * 0.94, Math.max(outW * 0.2, pxPerM_X * layer.rugWidthM))
-      : outW * (1 - m * 2);
+      ? Math.min(baseW * 0.94, Math.max(baseW * 0.2, pxPerM_X * layer.rugWidthM))
+      : baseW * (1 - m * 2);
     const rh = layer.rugLengthM && layer.rugLengthM > 0
-      ? Math.min(outH * 0.94, Math.max(outH * 0.2, pxPerM_Y * layer.rugLengthM))
-      : outH * (1 - m * 2);
-    const rx = (outW - rw) / 2;
-    const ry = (outH - rh) / 2;
+      ? Math.min(baseH * 0.94, Math.max(baseH * 0.2, pxPerM_Y * layer.rugLengthM))
+      : baseH * (1 - m * 2);
+    const rx = (baseW - rw) / 2;
+    const ry = (baseH - rh) / 2;
     const rugShape = layer.rugShape ?? 'rect';
 
     ctx.shadowColor = 'rgba(0,0,0,0.45)';
@@ -112,9 +154,9 @@ function buildFlatTextureCanvas(
     ctx.beginPath();
     if (rugShape === 'round') {
       const r = Math.min(rw, rh) / 2;
-      ctx.arc(outW / 2, outH / 2, r, 0, Math.PI * 2);
+      ctx.arc(baseW / 2, baseH / 2, r, 0, Math.PI * 2);
     } else if (rugShape === 'oval') {
-      ctx.ellipse(outW / 2, outH / 2, rw / 2, rh / 2, 0, 0, Math.PI * 2);
+      ctx.ellipse(baseW / 2, baseH / 2, rw / 2, rh / 2, 0, 0, Math.PI * 2);
     } else {
       ctx.rect(rx, ry, rw, rh);
     }
@@ -128,31 +170,35 @@ function buildFlatTextureCanvas(
       ? layer.rotationDeg + (layer.qiblaAngleDeg ?? 0)
       : layer.rotationDeg;
 
-  ctx.translate(outW / 2 + layer.offsetX * 2, outH / 2 + layer.offsetY * 2);
+  // Keep pattern phase anchored cleanly to room top-left when unrotated/unshifted,
+  // rotating around room center so expanding floorPoly never shifts pattern inside perspectiveQuad.
+  ctx.translate(baseW / 2 + layer.offsetX * 2, baseH / 2 + layer.offsetY * 2);
   ctx.rotate((effectiveRot * Math.PI) / 180);
   if (layer.skewX !== 0) {
     ctx.transform(1, 0, layer.skewX, 1, 0, 0);
   }
-  ctx.translate(-outW / 2, -outH / 2);
+  ctx.translate(-baseW / 2, -baseH / 2);
+
+  const diagPad = Math.max(worldWidth, worldHeight) * 0.75;
+  const fillMinX = Math.floor((originX - diagPad) / tileW) * tileW;
+  const fillMinY = Math.floor((originY - diagPad) / tileH) * tileH;
+  const fillMaxX = originX + worldWidth + diagPad;
+  const fillMaxY = originY + worldHeight + diagPad;
 
   if (layer.layingMode === 'tiles_grid') {
     const tPat = layer.tilePattern ?? 'quarter_turn';
-    const startX = -Math.ceil(outW / tileW) * tileW;
-    const startY = -Math.ceil(outH / tileH) * tileH;
-    const endX = outW * 2;
-    const endY = outH * 2;
-    let rowIdx = 0;
-    for (let y = startY; y < endY; y += tileH) {
-      let colIdx = 0;
-      const rowShift = tPat === 'brick' || tPat === 'ashlar' ? (rowIdx % 2 === 1 ? tileW * 0.5 : 0) : 0;
-      for (let x = startX - tileW; x < endX; x += tileW) {
+    let rowIdx = Math.round(fillMinY / tileH);
+    for (let y = fillMinY; y < fillMaxY; y += tileH) {
+      let colIdx = Math.round(fillMinX / tileW);
+      const rowShift = tPat === 'brick' || tPat === 'ashlar' ? (Math.abs(rowIdx) % 2 === 1 ? tileW * 0.5 : 0) : 0;
+      for (let x = fillMinX - tileW; x < fillMaxX; x += tileW) {
         const dx = x + rowShift;
         ctx.save();
         ctx.translate(dx + tileW / 2, y + tileH / 2);
-        if (tPat === 'quarter_turn' && (rowIdx + colIdx) % 2 === 1) {
+        if (tPat === 'quarter_turn' && Math.abs(rowIdx + colIdx) % 2 === 1) {
           ctx.rotate(Math.PI / 2);
         } else if (tPat === 'herringbone') {
-          ctx.rotate((rowIdx + colIdx) % 2 === 0 ? Math.PI / 4 : -Math.PI / 4);
+          ctx.rotate(Math.abs(rowIdx + colIdx) % 2 === 0 ? Math.PI / 4 : -Math.PI / 4);
         }
         ctx.drawImage(patCanvas, -tileW / 2, -tileH / 2, tileW, tileH);
         ctx.strokeStyle = 'rgba(15, 23, 42, 0.34)';
@@ -165,21 +211,22 @@ function buildFlatTextureCanvas(
     }
   } else {
     ctx.fillStyle = pattern;
-    ctx.fillRect(-outW, -outH, outW * 3, outH * 3);
+    ctx.fillRect(fillMinX, fillMinY, fillMaxX - fillMinX, fillMaxY - fillMinY);
   }
 
-  // Authentic mosque prayer rows respecting row width (1.20/1.25/1.30m) & qibla angle
+  // Authentic mosque prayer rows respecting physical row width (1.20/1.25/1.30m) & qibla angle
   if (layer.layingMode === 'mosque_rows') {
     const rowW = Math.max(0.9, Math.min(2, layer.mosqueRowWidthM ?? 1.25));
-    const rows = Math.max(3, Math.round(roomLengthM / rowW));
-    const rowStep = outH / rows;
+    const rowStep = pxPerM_Y * rowW;
     ctx.strokeStyle = 'rgba(245, 196, 81, 0.78)';
     ctx.lineWidth = 4;
-    for (let r = 0; r <= rows; r++) {
+    const startR = Math.floor(fillMinY / rowStep);
+    const endR = Math.ceil(fillMaxY / rowStep);
+    for (let r = startR; r <= endR; r++) {
       const y = r * rowStep;
       ctx.beginPath();
-      ctx.moveTo(-outW, y);
-      ctx.lineTo(outW * 2, y);
+      ctx.moveTo(fillMinX, y);
+      ctx.lineTo(fillMaxX, y);
       ctx.stroke();
     }
   }
@@ -188,39 +235,38 @@ function buildFlatTextureCanvas(
   if (layer.layingMode === 'center_rug') {
     const m = Math.max(0.05, Math.min(0.32, layer.rugMarginRatio));
     const rw = layer.rugWidthM && layer.rugWidthM > 0
-      ? Math.min(outW * 0.94, Math.max(outW * 0.2, pxPerM_X * layer.rugWidthM))
-      : outW * (1 - m * 2);
+      ? Math.min(baseW * 0.94, Math.max(baseW * 0.2, pxPerM_X * layer.rugWidthM))
+      : baseW * (1 - m * 2);
     const rh = layer.rugLengthM && layer.rugLengthM > 0
-      ? Math.min(outH * 0.94, Math.max(outH * 0.2, pxPerM_Y * layer.rugLengthM))
-      : outH * (1 - m * 2);
+      ? Math.min(baseH * 0.94, Math.max(baseH * 0.2, pxPerM_Y * layer.rugLengthM))
+      : baseH * (1 - m * 2);
     const rugShape = layer.rugShape ?? 'rect';
     ctx.strokeStyle = 'rgba(245, 196, 81, 0.72)';
     ctx.lineWidth = 8;
     ctx.beginPath();
     if (rugShape === 'round') {
-      ctx.arc(outW / 2, outH / 2, Math.max(12, Math.min(rw, rh) / 2 - 4), 0, Math.PI * 2);
+      ctx.arc(baseW / 2, baseH / 2, Math.max(12, Math.min(rw, rh) / 2 - 4), 0, Math.PI * 2);
     } else if (rugShape === 'oval') {
-      ctx.ellipse(outW / 2, outH / 2, Math.max(12, rw / 2 - 4), Math.max(12, rh / 2 - 4), 0, 0, Math.PI * 2);
+      ctx.ellipse(baseW / 2, baseH / 2, Math.max(12, rw / 2 - 4), Math.max(12, rh / 2 - 4), 0, 0, Math.PI * 2);
     } else {
-      ctx.rect((outW - rw) / 2 + 4, (outH - rh) / 2 + 4, rw - 8, rh - 8);
+      ctx.rect((baseW - rw) / 2 + 4, (baseH - rh) / 2 + 4, rw - 8, rh - 8);
     }
     ctx.stroke();
   }
 
-  return canvas;
+  ctx.restore();
+  return { canvas, originX, originY, worldWidth, worldHeight };
 }
 
 /**
  * Draws a textured triangle with exact affine UV mapping via clip + transform.
- * Subdividing the homography quad into a grid produces visually accurate projective perspective
- * using pure Canvas 2D (fast, crisp, GPU-free fallback compatible).
+ * Draws the seamless expanded surface over its physical world rectangle `(originX, originY, worldWidth, worldHeight)`.
  */
 function drawTexturedTriangle(
   ctx: CanvasRenderingContext2D,
-  img: HTMLCanvasElement,
+  surface: FlatTextureSurface,
   p0: Point2D, p1: Point2D, p2: Point2D,
   uv0: Point2D, uv1: Point2D, uv2: Point2D,
-  repeatPattern?: CanvasPattern | null,
 ) {
   const det =
     uv0.x * (uv1.y - uv2.y) +
@@ -267,16 +313,7 @@ function drawTexturedTriangle(
   ctx.clip();
 
   ctx.transform(a, b, c, d, e, f);
-  if (repeatPattern) {
-    const minU = Math.min(uv0.x, uv1.x, uv2.x) - 6;
-    const maxU = Math.max(uv0.x, uv1.x, uv2.x) + 6;
-    const minV = Math.min(uv0.y, uv1.y, uv2.y) - 6;
-    const maxV = Math.max(uv0.y, uv1.y, uv2.y) + 6;
-    ctx.fillStyle = repeatPattern;
-    ctx.fillRect(minU, minV, maxU - minU, maxV - minV);
-  } else {
-    ctx.drawImage(img, 0, 0);
-  }
+  ctx.drawImage(surface.canvas, surface.originX, surface.originY, surface.worldWidth, surface.worldHeight);
   ctx.restore();
 }
 
@@ -290,8 +327,9 @@ function drawPerspectiveLayer(
   roomWidthM: number,
 ) {
   if (layer.layingMode === 'blank' || floorPoly.length < 3) return;
-  const flat = buildFlatTextureCanvas(texImg, layer, roomLengthM, roomWidthM);
-  if (!flat) return;
+
+  const baseW = 1024;
+  const baseH = 1024;
 
   // Apply perspective depth adjustment subtly on the top edge (vanishing convergence)
   const depthFactor = layer.perspectiveDepth;
@@ -305,13 +343,21 @@ function drawPerspectiveLayer(
 
   const srcQuad: [Point2D, Point2D, Point2D, Point2D] = [
     { x: 0, y: 0 },
-    { x: flat.width, y: 0 },
-    { x: flat.width, y: flat.height },
-    { x: 0, y: flat.height },
+    { x: baseW, y: 0 },
+    { x: baseW, y: baseH },
+    { x: 0, y: baseH },
   ];
 
   const H = computeHomography(srcQuad, adjustedQuad);
   if (!H) return;
+
+  const shouldExpandSeamless = layer.layingMode !== 'center_rug';
+  const uvBounds = shouldExpandSeamless
+    ? computeExpandedUvBounds(H, floorPoly, baseW, baseH)
+    : { uMin: 0, uMax: 1, vMin: 0, vMax: 1 };
+
+  const surface = buildFlatTextureCanvas(texImg, layer, roomLengthM, roomWidthM, uvBounds);
+  if (!surface) return;
 
   ctx.save();
   // Clip strictly to the user-editable floor boundary polygon
@@ -326,12 +372,6 @@ function drawPerspectiveLayer(
   ctx.globalAlpha = layer.opacity;
   ctx.globalCompositeOperation = layer.blendMode;
 
-  const shouldExpandSeamless = layer.layingMode !== 'center_rug';
-  const uvBounds = shouldExpandSeamless
-    ? computeExpandedUvBounds(H, floorPoly, flat.width, flat.height)
-    : { uMin: 0, uMax: 1, vMin: 0, vMax: 1 };
-  const repeatPattern = shouldExpandSeamless ? ctx.createPattern(flat, 'repeat') : null;
-
   const spanU = uvBounds.uMax - uvBounds.uMin;
   const spanV = uvBounds.vMax - uvBounds.vMin;
   const gridCols = shouldExpandSeamless ? Math.min(24, Math.max(14, Math.ceil(spanU * 10))) : 14;
@@ -345,8 +385,8 @@ function drawPerspectiveLayer(
     uvs[r] = [];
     for (let c = 0; c <= gridCols; c++) {
       const u = uvBounds.uMin + (c / gridCols) * spanU;
-      const sx = u * flat.width;
-      const sy = v * flat.height;
+      const sx = u * baseW;
+      const sy = v * baseH;
       pts[r][c] = applyHomography(H, { x: sx, y: sy });
       uvs[r][c] = { x: sx, y: sy };
     }
@@ -363,8 +403,8 @@ function drawPerspectiveLayer(
       const u11 = uvs[r + 1][c + 1];
       const u01 = uvs[r + 1][c];
 
-      drawTexturedTriangle(ctx, flat, p00, p10, p11, u00, u10, u11, repeatPattern);
-      drawTexturedTriangle(ctx, flat, p00, p11, p01, u00, u11, u01, repeatPattern);
+      drawTexturedTriangle(ctx, surface, p00, p10, p11, u00, u10, u11);
+      drawTexturedTriangle(ctx, surface, p00, p11, p01, u00, u11, u01);
     }
   }
 
