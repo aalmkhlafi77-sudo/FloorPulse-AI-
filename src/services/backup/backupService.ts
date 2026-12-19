@@ -691,6 +691,9 @@ export function validateRollGalleryState(raw: unknown): RollGalleryState | null 
   if (typeof raw.showCollectionTitle !== 'boolean') return null;
   if (typeof raw.showHeightIndicator !== 'boolean') return null;
   if (typeof raw.showMaterialNames !== 'boolean') return null;
+  if (raw.showSideDecorRolls !== undefined && typeof raw.showSideDecorRolls !== 'boolean') return null;
+  if (raw.neutralLighting !== undefined && typeof raw.neutralLighting !== 'boolean') return null;
+  if (raw.carpetFloorFromSelectedRoll !== undefined && typeof raw.carpetFloorFromSelectedRoll !== 'boolean') return null;
   const selectedRollId =
     raw.selectedRollId === null
       ? null
@@ -714,6 +717,11 @@ export function validateRollGalleryState(raw: unknown): RollGalleryState | null 
     showCollectionTitle: raw.showCollectionTitle,
     showHeightIndicator: raw.showHeightIndicator,
     showMaterialNames: raw.showMaterialNames,
+    ...(raw.showSideDecorRolls !== undefined ? { showSideDecorRolls: raw.showSideDecorRolls } : {}),
+    ...(raw.neutralLighting !== undefined ? { neutralLighting: raw.neutralLighting } : {}),
+    ...(raw.carpetFloorFromSelectedRoll !== undefined
+      ? { carpetFloorFromSelectedRoll: raw.carpetFloorFromSelectedRoll }
+      : {}),
     selectedRollId,
     rolls,
     updatedAt: raw.updatedAt,

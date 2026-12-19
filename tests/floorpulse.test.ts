@@ -70,6 +70,9 @@ import {
 import { resolveHydrationState } from '../src/services/storage/hydration';
 import { resolveLayerRepeatMeters } from '../src/engines/visualization/floorRenderer';
 import {
+  applyMaterialSourceToRoll,
+  applyRollCropUpdate,
+  applyRollOrientationUpdate,
   applyRollRepeatUpdate,
   computeGalleryRowLayout,
   computeRollUvMetrics,
@@ -2198,5 +2201,183 @@ test('FP10-08: Backup v2 accepts legacy backups without gallery, preserves galle
   );
   const corruptParsed = parseAndValidateBackup(corruptGalleryJson);
   assert.equal(corruptParsed.ok, false);
+});
+
+test('FP10-09: Unified roll material swap resets cropRect, preserves geometry, and swaps width/length on 90/270 rotation', () => {
+  const initial = createInitialRollGalleryState(5);
+  const roll0 = {
+    ...initial.rolls[0],
+    heightM: 4.5,
+    diameterCm: 56,
+    wrapStartAngleDeg: 35,
+    cropRect: { x: 0.2, y: 0.25, width: 0.5, height: 0.4 },
+  };
+
+  // Swap to a 2:1 rectangular design (800x400) via unified material pipeline
+  const swapped2to1 = applyMaterialSourceToRoll(roll0, {
+    name: 'موج مستطيل 2:1',
+    imageUrl: '/assets/aistudio/_______05_b1d9631e.png',
+    catalogItemId: 'cat-rect',
+    naturalWidth: 800,
+    naturalHeight: 400,
+  });
+
+  // Crop is cleared to full bounds while placement/roll sizing stays intact
+  assert.equal(swapped2to1.cropRect, undefined);
+  assert.deepEqual(normalizeCropRect(swapped2to1.cropRect), { x: 0, y: 0, width: 1, height: 1 });
+  assert.equal(swapped2to1.heightM, 4.5);
+  assert.equal(swapped2to1.diameterCm, 56);
+  assert.equal(swapped2to1.wrapStartAngleDeg, 35);
+  assert.equal(swapped2to1.id, roll0.id);
+
+  // At 0 deg, effective repeat preserves 2:1 natural aspect ratio (200 x 100 cm)
+  const uv0 = computeRollUvMetrics(swapped2to1);
+  assert.equal(uv0.repeatWidthCmDisplay, 200);
+  assert.equal(uv0.repeatLengthCmDisplay, 100);
+
+  // Rotate 90 deg -> swaps effective width & length cleanly (100 x 200 cm)
+  const rotated90 = applyRollOrientationUpdate(swapped2to1, 90);
+  const uv90 = computeRollUvMetrics(rotated90);
+  assert.equal(uv90.repeatWidthCmDisplay, 100);
+  assert.equal(uv90.repeatLengthCmDisplay, 200);
+  assert.equal(uv90.verticalRepeats, 2.25); // 4.5m / 2.0m
+
+  // Rotate 270 deg -> also swaps effective width & length cleanly
+  const rotated270 = applyRollOrientationUpdate(swapped2to1, 270);
+  const uv270 = computeRollUvMetrics(rotated270);
+  assert.equal(uv270.repeatWidthCmDisplay, 100);
+  assert.equal(uv270.repeatLengthCmDisplay, 200);
+
+  // Crop a 1:1 region out of the 800x400 design (width: 0.5, height: 1.0 => 400x400)
+  const croppedSquare = applyRollCropUpdate(swapped2to1, { x: 0.25, y: 0, width: 0.5, height: 1 }, 800, 400);
+  const uvCrop = computeRollUvMetrics(croppedSquare);
+  assert.equal(uvCrop.repeatWidthCmDisplay, uvCrop.repeatLengthCmDisplay);
+
+  // Replacing cropped material resets crop back to full image & derives new aspect ratio
+  const replacedAfterCrop = applyMaterialSourceToRoll(croppedSquare, {
+    name: 'تصميم 3:2',
+    imageUrl: '/assets/aistudio/_______02_59e1d506.png',
+    naturalWidth: 900,
+    naturalHeight: 600,
+  });
+  assert.equal(replacedAfterCrop.cropRect, undefined);
+  const uvReplaced = computeRollUvMetrics(replacedAfterCrop);
+  assert.equal(
+    Math.round((uvReplaced.repeatWidthCmDisplay / uvReplaced.repeatLengthCmDisplay) * 100) / 100,
+    1.5,
+  );
+});
+
+test('FP10-10: Backup v2 preserves showSideDecorRolls & neutralLighting and rejects non-boolean values', () => {
+  const validStudio = createInitialStudioState();
+  const g = {
+    ...createInitialRollGalleryState(5),
+    showSideDecorRolls: false,
+    neutralLighting: true,
+  };
+  const validJson = JSON.stringify(
+    buildBackupEnvelope({
+      projects: [],
+      activeProjectId: null,
+      catalog: [],
+      customScenes: [],
+      schedules: [],
+      studio: validStudio,
+      gallery: g,
+    }),
+  );
+  const parsed = parseAndValidateBackup(validJson);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.envelope?.data.gallery?.showSideDecorRolls, false);
+  assert.equal(parsed.envelope?.data.gallery?.neutralLighting, true);
+
+  const invalidFlagJson = JSON.stringify(
+    buildBackupEnvelope({
+      projects: [],
+      activeProjectId: null,
+      catalog: [],
+      customScenes: [],
+      schedules: [],
+      studio: validStudio,
+      gallery: {
+        ...g,
+        showSideDecorRolls: 'yes' as unknown as boolean,
+      },
+    }),
+  );
+  assert.equal(parseAndValidateBackup(invalidFlagJson).ok, false);
+});
+
+test('FP10-11: Showroom floor carpet repeat syncs with selected roll scale, count, and rotation, and persists in backups', async () => {
+  const { computeShowroomFloorUvRepeat } = await import('../src/engines/gallery/rollGalleryMath');
+  const initial = createInitialRollGalleryState(5);
+  const r0 = {
+    ...initial.rolls[0],
+    heightM: 4,
+    scaleMode: 'repeat_count' as const,
+    repeatCountVertical: 4,
+    repeatWidthCm: 100,
+    repeatLengthCm: 100,
+    aspectLocked: true,
+    orientationDeg: 0 as const,
+  };
+
+  // 1:1 roll at 100x100cm repeat across 52x38m showroom floor -> 52 x 38 repeats
+  const uvFloor1 = computeShowroomFloorUvRepeat(r0, 52, 38);
+  assert.equal(uvFloor1.repeatX, 52);
+  assert.equal(uvFloor1.repeatY, 38);
+
+  // Doubling vertical repeat count to 8 shrinks unit to 50x50cm -> 104 x 76 repeats
+  const r8 = applyRollRepeatUpdate(r0, { repeatCountVertical: 8 });
+  const uvFloor8 = computeShowroomFloorUvRepeat(r8, 52, 38);
+  assert.equal(uvFloor8.repeatX, 104);
+  assert.equal(uvFloor8.repeatY, 76);
+
+  // 2:1 material (200x100cm) rotated 90 deg swaps to 100x200cm -> 52 x 19 repeats on floor
+  const rectRoll = applyMaterialSourceToRoll(r0, {
+    name: '2:1 Carpet',
+    imageUrl: '/assets/aistudio/_______05_b1d9631e.png',
+    naturalWidth: 800,
+    naturalHeight: 400,
+  });
+  const rect0 = computeShowroomFloorUvRepeat(rectRoll, 52, 38);
+  assert.equal(rect0.repeatX, 26);
+  assert.equal(rect0.repeatY, 38);
+
+  const rect90 = applyRollOrientationUpdate(rectRoll, 90);
+  const uvFloor90 = computeShowroomFloorUvRepeat(rect90, 52, 38);
+  assert.equal(uvFloor90.repeatX, 52);
+  assert.equal(uvFloor90.repeatY, 19);
+
+  // Backup round-trip + invalid type guard
+  const validStudio = createInitialStudioState();
+  const withFloorOn = { ...initial, carpetFloorFromSelectedRoll: true };
+  const validJson = JSON.stringify(
+    buildBackupEnvelope({
+      projects: [],
+      activeProjectId: null,
+      catalog: [],
+      customScenes: [],
+      schedules: [],
+      studio: validStudio,
+      gallery: withFloorOn,
+    }),
+  );
+  const parsed = parseAndValidateBackup(validJson);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.envelope?.data.gallery?.carpetFloorFromSelectedRoll, true);
+
+  const invalidJson = JSON.stringify(
+    buildBackupEnvelope({
+      projects: [],
+      activeProjectId: null,
+      catalog: [],
+      customScenes: [],
+      schedules: [],
+      studio: validStudio,
+      gallery: { ...withFloorOn, carpetFloorFromSelectedRoll: 'bad' as unknown as boolean },
+    }),
+  );
+  assert.equal(parseAndValidateBackup(invalidJson).ok, false);
 });
 

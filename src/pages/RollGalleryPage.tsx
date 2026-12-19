@@ -1,15 +1,19 @@
-import { ChangeEvent, useMemo, useRef, useState } from 'react';
+import { ChangeEvent, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
   ChevronLeft,
   ChevronRight,
+  Columns2,
   Copy,
   Download,
   Eye,
   Grid3X3,
+  ImagePlus,
   Layers,
+  LayoutGrid,
   Plus,
   RotateCcw,
+  SunMedium,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -19,10 +23,15 @@ import {
   GALLERY_DEFAULT_DESIGNS,
   GALLERY_LIMITS,
   GALLERY_TEMPLATES,
+  applyMaterialSourceToRoll,
+  applyRollCropUpdate,
+  applyRollOrientationUpdate,
   applyRollRepeatUpdate,
   clampNumber,
   computeRollUvMetrics,
+  computeShowroomFloorUvRepeat,
   createRollGalleryItem,
+  normalizeCropRect,
   reorderGalleryRolls,
 } from '../engines/gallery/rollGalleryMath';
 import { validateAndReadImageFile } from '../services/images/imageValidation';
@@ -37,11 +46,120 @@ interface RollGalleryPageProps {
 
 const ORIENTATION_OPTIONS: GalleryPatternOrientation[] = [0, 90, 180, 270];
 
+function probeImageDimensions(src: string): Promise<{ width: number; height: number } | null> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+        resolve({ width: img.naturalWidth, height: img.naturalHeight });
+      } else {
+        resolve(null);
+      }
+    };
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
+}
+
+function OriginalDesignComparisonPane({
+  roll,
+  effectiveWidthCm,
+  effectiveLengthCm,
+}: {
+  roll: RollGalleryItem;
+  effectiveWidthCm: number;
+  effectiveLengthCm: number;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [natDims, setNatDims] = useState<{ w: number; h: number } | null>(null);
+  const crop = normalizeCropRect(roll.cropRect);
+  const isCropped = crop.x > 0 || crop.y > 0 || crop.width < 0.999 || crop.height < 0.999;
+
+  useEffect(() => {
+    let active = true;
+    const img = new Image();
+    img.onload = () => {
+      if (!active) return;
+      setNatDims({ w: img.naturalWidth, h: img.naturalHeight });
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const cw = Math.max(16, Math.round(crop.width * img.naturalWidth));
+      const ch = Math.max(16, Math.round(crop.height * img.naturalHeight));
+      const rot90 = roll.orientationDeg === 90 || roll.orientationDeg === 270;
+      const maxDim = 680;
+      const sc = Math.min(1, maxDim / Math.max(cw, ch));
+      const dw = Math.max(32, Math.round(cw * sc));
+      const dh = Math.max(32, Math.round(ch * sc));
+      canvas.width = rot90 ? dh : dw;
+      canvas.height = rot90 ? dw : dh;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.save();
+      ctx.translate(canvas.width / 2, canvas.height / 2);
+      ctx.rotate((roll.orientationDeg * Math.PI) / 180);
+      ctx.drawImage(
+        img,
+        Math.round(crop.x * img.naturalWidth),
+        Math.round(crop.y * img.naturalHeight),
+        cw,
+        ch,
+        -dw / 2,
+        -dh / 2,
+        dw,
+        dh,
+      );
+      ctx.restore();
+    };
+    img.onerror = () => {
+      if (active) setNatDims(null);
+    };
+    img.src = roll.imageUrl;
+    return () => {
+      active = false;
+    };
+  }, [roll.imageUrl, roll.orientationDeg, crop.x, crop.y, crop.width, crop.height]);
+
+  return (
+    <div
+      data-testid="gallery-compare-original"
+      className="flex flex-col justify-between rounded-xl border border-[var(--fp-border)] bg-[#1F242D] p-3 text-slate-100"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 text-xs">
+        <span className="font-extrabold text-[var(--fp-gold)]">ملف التصميم الأصلي (إضاءة محايدة)</span>
+        <span className="rounded bg-slate-800/90 px-2 py-0.5 text-[10px] font-num text-slate-300">
+          {isCropped ? 'مقصوص' : 'كامل الصورة 100%'} · <span dir="ltr">{roll.orientationDeg}°</span>
+        </span>
+      </div>
+
+      <div className="grid flex-1 place-items-center overflow-hidden rounded-lg border border-white/10 bg-[#181C24] p-3 min-h-[240px]">
+        <canvas
+          ref={canvasRef}
+          data-testid="gallery-compare-original-canvas"
+          className="max-h-[290px] max-w-full rounded object-contain shadow-md"
+        />
+      </div>
+
+      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-300 font-num">
+        <span>
+          المقاس على الرول: {formatNum(effectiveWidthCm)} × {formatNum(effectiveLengthCm)} cm
+        </span>
+        {natDims && (
+          <span>
+            الأصل: {natDims.w}×{natDims.h} px
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function RollGalleryPage({ store }: RollGalleryPageProps) {
   const { gallery, updateGallery, resetGalleryDemo, catalog, pushToast } = store;
   const canvasRef = useRef<RollGalleryCanvasHandle | null>(null);
-  const [viewPreset, setViewPreset] = useState<GalleryViewPreset>('full');
-  const [catalogPickerOpen, setCatalogPickerOpen] = useState(false);
+  const [viewPreset, setViewPreset] = useState<GalleryViewPreset>('angled');
+  const [catalogPickerMode, setCatalogPickerMode] = useState<'closed' | 'add' | 'replace'>('closed');
   const [previewModalOpen, setPreviewModalOpen] = useState(false);
 
   const selectedRoll = useMemo(
@@ -59,6 +177,41 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
     updateGallery((prev) => ({
       ...prev,
       rolls: prev.rolls.map((r) => (r.id === selectedRoll.id ? updater(r) : r)),
+    }));
+  };
+
+  const applySourceToRollById = async (
+    rollId: string,
+    source: {
+      name: string;
+      imageUrl: string;
+      catalogItemId?: string | null;
+      naturalWidth?: number;
+      naturalHeight?: number;
+      documentedRepeatM?: number;
+      heightM?: number;
+    },
+  ) => {
+    let natW = source.naturalWidth;
+    let natH = source.naturalHeight;
+    if (!natW || !natH) {
+      const dims = await probeImageDimensions(source.imageUrl);
+      if (dims) {
+        natW = dims.width;
+        natH = dims.height;
+      }
+    }
+    updateGallery((prev) => ({
+      ...prev,
+      rolls: prev.rolls.map((r) =>
+        r.id === rollId
+          ? applyMaterialSourceToRoll(r, {
+              ...source,
+              naturalWidth: natW,
+              naturalHeight: natH,
+            })
+          : r,
+      ),
     }));
   };
 
@@ -113,15 +266,17 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
         errors.push(`${file.name}: ${res.error ?? 'ملف صورة تالف أو غير مدعوم'}`);
         continue;
       }
-      const natW = res.width && res.height && res.height > 0 ? (res.width / res.height) * 100 : 100;
-      const item = createRollGalleryItem(gallery.rolls.length + added.length, {
+      const base = createRollGalleryItem(gallery.rolls.length + added.length, {
         id: uid('roll'),
+      });
+      const unified = applyMaterialSourceToRoll(base, {
         name: file.name.replace(/\.[^.]+$/, '').slice(0, 28) || 'رول مخصص',
         imageUrl: res.dataUrl,
-        repeatWidthCm: Math.max(10, Math.min(800, Math.round(natW))),
-        repeatLengthCm: 100,
+        catalogItemId: null,
+        naturalWidth: res.width,
+        naturalHeight: res.height,
       });
-      added.push(item);
+      added.push(unified);
     }
 
     if (added.length > 0) {
@@ -138,31 +293,86 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
     }
   };
 
-  const handleAddFromCatalog = (itemId: string) => {
+  const handleReplaceSelectedRollImage = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !selectedRoll) return;
+
+    const res = await validateAndReadImageFile(file);
+    if (!res.ok || !res.dataUrl) {
+      pushToast('error', `${file.name}: ${res.error ?? 'ملف صورة تالف أو غير مدعوم'}`);
+      return;
+    }
+
+    updateGallery((prev) => ({
+      ...prev,
+      rolls: prev.rolls.map((r) =>
+        r.id === selectedRoll.id
+          ? applyMaterialSourceToRoll(r, {
+              name: file.name.replace(/\.[^.]+$/, '').slice(0, 28) || r.name,
+              imageUrl: res.dataUrl!,
+              catalogItemId: null,
+              naturalWidth: res.width,
+              naturalHeight: res.height,
+            })
+          : r,
+      ),
+    }));
+    pushToast('success', `تم استبدال خامة الرول المحدد بـ "${file.name}" مع إعادة ضبط الإطار الكامل.`);
+  };
+
+  const handleSelectCatalogItem = async (itemId: string) => {
+    const item = catalog.find((c) => c.id === itemId);
+    if (!item) return;
+    const url = item.textureUrl || item.imageUrl;
+    const dims = await probeImageDimensions(url);
+
+    if (catalogPickerMode === 'replace' && selectedRoll) {
+      updateGallery((prev) => ({
+        ...prev,
+        rolls: prev.rolls.map((r) =>
+          r.id === selectedRoll.id
+            ? applyMaterialSourceToRoll(r, {
+                name: item.name,
+                imageUrl: url,
+                catalogItemId: item.id,
+                naturalWidth: dims?.width,
+                naturalHeight: dims?.height,
+                documentedRepeatM: item.patternRepeatM > 0 ? item.patternRepeatM : undefined,
+              })
+            : r,
+        ),
+      }));
+      setCatalogPickerMode('closed');
+      pushToast('success', `تم استبدال خامة الرول بـ "${item.name}".`);
+      return;
+    }
+
     if (gallery.rolls.length >= GALLERY_LIMITS.MAX_ROLLS) {
       pushToast('warning', `الحد الأقصى هو ${GALLERY_LIMITS.MAX_ROLLS} رول في الصف.`);
       return;
     }
-    const item = catalog.find((c) => c.id === itemId);
-    if (!item) return;
-    const lenCm = item.patternRepeatM > 0 ? Math.round(item.patternRepeatM * 100) : 100;
-    const newRoll = createRollGalleryItem(gallery.rolls.length, {
+
+    const base = createRollGalleryItem(gallery.rolls.length, {
       id: uid('roll'),
-      name: item.name,
-      catalogItemId: item.id,
-      imageUrl: item.textureUrl || item.imageUrl,
       heightM: item.rollWidthM > 0 ? Math.max(1, Math.min(8, item.rollWidthM)) : 4,
-      scaleMode: 'repeat_cm',
-      repeatLengthCm: lenCm,
-      repeatWidthCm: lenCm,
-      repeatCountVertical: Number(((item.rollWidthM || 4) / (lenCm / 100)).toFixed(2)),
     });
+    const newRoll = applyMaterialSourceToRoll(base, {
+      name: item.name,
+      imageUrl: url,
+      catalogItemId: item.id,
+      naturalWidth: dims?.width,
+      naturalHeight: dims?.height,
+      documentedRepeatM: item.patternRepeatM > 0 ? item.patternRepeatM : undefined,
+      heightM: item.rollWidthM > 0 ? Math.max(1, Math.min(8, item.rollWidthM)) : 4,
+    });
+
     updateGallery((prev) => ({
       ...prev,
       rolls: [...prev.rolls, newRoll],
       selectedRollId: newRoll.id,
     }));
-    setCatalogPickerOpen(false);
+    setCatalogPickerMode('closed');
     pushToast('success', `أُضيف "${item.name}" إلى معرض الرولات.`);
   };
 
@@ -224,16 +434,28 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
             <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
-                data-testid="gallery-preset-full"
-                onClick={() => setViewPreset('full')}
+                data-testid="gallery-preset-angled"
+                onClick={() => setViewPreset('angled')}
                 className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-bold whitespace-nowrap transition-colors ${
-                  viewPreset === 'full'
+                  viewPreset === 'angled'
                     ? 'border-[var(--fp-gold)] bg-amber-500/15 text-[var(--fp-gold)]'
                     : 'border-[var(--fp-border)] text-[var(--fp-muted)] hover:text-[var(--fp-text)]'
                 }`}
               >
                 <Eye className="h-3.5 w-3.5" />
-                <span>عرض كامل المعرض</span>
+                <span>عرض المعرض (مائل)</span>
+              </button>
+              <button
+                type="button"
+                data-testid="gallery-preset-front"
+                onClick={() => setViewPreset('front')}
+                className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-bold whitespace-nowrap transition-colors ${
+                  viewPreset === 'front'
+                    ? 'border-[var(--fp-gold)] bg-amber-500/15 text-[var(--fp-gold)]'
+                    : 'border-[var(--fp-border)] text-[var(--fp-muted)] hover:text-[var(--fp-text)]'
+                }`}
+              >
+                <span>أمامي</span>
               </button>
               <button
                 type="button"
@@ -246,7 +468,20 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
                 }`}
               >
                 <Camera className="h-3.5 w-3.5" />
-                <span>لقطة مقرّبة للرول المحدد</span>
+                <span>لقطة 3/4 مقرّبة</span>
+              </button>
+              <button
+                type="button"
+                data-testid="gallery-preset-compare"
+                onClick={() => setViewPreset('compare')}
+                className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-bold whitespace-nowrap transition-colors ${
+                  viewPreset === 'compare'
+                    ? 'border-[var(--fp-cyan)] bg-sky-500/15 text-[var(--fp-cyan)]'
+                    : 'border-[var(--fp-border)] text-[var(--fp-muted)] hover:text-[var(--fp-text)]'
+                }`}
+              >
+                <Columns2 className="h-3.5 w-3.5" />
+                <span>مقارنة الأصل بالرول</span>
               </button>
               <button
                 type="button"
@@ -259,7 +494,42 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
               </button>
             </div>
 
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                data-testid="gallery-carpet-floor-btn"
+                onClick={() =>
+                  updateGallery((prev) => ({
+                    ...prev,
+                    carpetFloorFromSelectedRoll: !prev.carpetFloorFromSelectedRoll,
+                  }))
+                }
+                className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-bold whitespace-nowrap transition-colors ${
+                  gallery.carpetFloorFromSelectedRoll
+                    ? 'border-[var(--fp-gold)] bg-amber-500/15 text-[var(--fp-gold)]'
+                    : 'border-[var(--fp-border)] text-[var(--fp-muted)] hover:text-[var(--fp-text)]'
+                }`}
+                title="فرش كامل أرضية المعرض تلقائياً بتصميم الرول المحدد وبنفس مقاس التكرار"
+              >
+                <LayoutGrid className="h-3.5 w-3.5" />
+                <span>فرش أرضية المعرض</span>
+              </button>
+              <button
+                type="button"
+                data-testid="gallery-neutral-light-btn"
+                onClick={() =>
+                  updateGallery((prev) => ({ ...prev, neutralLighting: !prev.neutralLighting }))
+                }
+                className={`flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap ${
+                  gallery.neutralLighting
+                    ? 'border-[var(--fp-cyan)] bg-sky-500/15 text-[var(--fp-cyan)]'
+                    : 'border-[var(--fp-border)] text-[var(--fp-muted)] hover:text-[var(--fp-text)]'
+                }`}
+                title="إضاءة استوديو محايدة لفحص الألوان بدقة"
+              >
+                <SunMedium className="h-3.5 w-3.5" />
+                <span>إضاءة محايدة</span>
+              </button>
               <button
                 type="button"
                 data-testid="gallery-export-png"
@@ -280,18 +550,50 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
             </div>
           </div>
 
-          {/* 3D WebGL Showroom Viewport */}
-          <RollGalleryCanvas3D
-            ref={canvasRef}
-            gallery={gallery}
-            viewPreset={viewPreset}
-            onSelectRoll={(id) => updateGallery((prev) => ({ ...prev, selectedRollId: id }))}
-          />
+          {/* 3D WebGL Showroom Viewport OR Side-by-Side Original vs 3/4 Roll Comparison */}
+          {viewPreset === 'compare' && selectedRoll && selectedUv ? (
+            <div
+              data-testid="gallery-comparison-view"
+              className="grid grid-cols-1 gap-3 md:grid-cols-2 md:h-[420px]"
+            >
+              <OriginalDesignComparisonPane
+                roll={selectedRoll}
+                effectiveWidthCm={selectedUv.repeatWidthCmDisplay}
+                effectiveLengthCm={selectedUv.repeatLengthCmDisplay}
+              />
+              <div className="flex flex-col rounded-xl border border-[var(--fp-border)] bg-[var(--fp-panel)] p-2 h-full min-h-[340px]">
+                <div className="flex items-center justify-between px-1 pb-1.5 text-xs">
+                  <span className="font-extrabold text-[var(--fp-cyan)]">المعاينة على الرول 3/4</span>
+                  <span className="text-[10px] font-num text-[var(--fp-muted)]">
+                    H {formatNum(selectedRoll.heightM)}m · Ø {formatNum(selectedRoll.diameterCm)}cm
+                  </span>
+                </div>
+                <div className="flex-1 min-h-0">
+                  <RollGalleryCanvas3D
+                    ref={canvasRef}
+                    gallery={gallery}
+                    viewPreset={viewPreset}
+                    onSelectRoll={(id) => updateGallery((prev) => ({ ...prev, selectedRollId: id }))}
+                  />
+                </div>
+              </div>
+            </div>
+          ) : (
+            <RollGalleryCanvas3D
+              ref={canvasRef}
+              gallery={gallery}
+              viewPreset={viewPreset}
+              onSelectRoll={(id) => updateGallery((prev) => ({ ...prev, selectedRollId: id }))}
+            />
+          )}
 
-          {/* Roll Order Strip Cards (with reorder, duplicate & delete controls) */}
+          {/* Roll Order Strip Cards (user's hero collection only) */}
           <section className="rounded-2xl border border-[var(--fp-border)] bg-[var(--fp-surface)] p-3 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-xs font-bold text-[var(--fp-gold)]">
+              <div
+                data-testid="gallery-roll-count-badge"
+                className="text-xs font-bold text-[var(--fp-gold)]"
+              >
                 ترتيب الرولات على المنصة (<span className="font-num">{gallery.rolls.length}</span> / {GALLERY_LIMITS.MAX_ROLLS})
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
@@ -303,6 +605,7 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
                   <span>رفع تصاميم متعددة</span>
                   <input
                     type="file"
+                    data-testid="gallery-upload-input"
                     accept="image/png,image/jpeg,image/webp"
                     multiple
                     className="hidden"
@@ -312,11 +615,11 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
                 <button
                   type="button"
                   data-testid="gallery-pick-catalog-btn"
-                  onClick={() => setCatalogPickerOpen((v) => !v)}
+                  onClick={() => setCatalogPickerMode((m) => (m === 'add' ? 'closed' : 'add'))}
                   className="flex items-center gap-1.5 rounded-lg border border-[var(--fp-border)] px-2.5 py-1.5 text-xs font-semibold hover:bg-slate-500/10 whitespace-nowrap"
                 >
                   <Layers className="h-3.5 w-3.5 text-[var(--fp-gold)]" />
-                  <span>من الكتالوج</span>
+                  <span>إضافة من الكتالوج</span>
                 </button>
                 <button
                   type="button"
@@ -330,24 +633,50 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
               </div>
             </div>
 
-            {catalogPickerOpen && (
-              <div className="grid grid-cols-2 gap-2 rounded-xl border border-[var(--fp-border)] bg-[var(--fp-panel)] p-2.5 sm:grid-cols-4">
-                {catalog.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => handleAddFromCatalog(item.id)}
-                    className="flex items-center gap-2 rounded-lg border border-[var(--fp-border)] bg-[var(--fp-surface-alt)] p-1.5 text-right hover:border-[var(--fp-gold)]"
-                  >
-                    <img
-                      src={item.textureUrl || item.imageUrl}
-                      alt={item.name}
-                      className="h-9 w-9 shrink-0 rounded object-cover"
-                      referrerPolicy="no-referrer"
-                    />
-                    <span className="truncate text-[11px] font-semibold">{item.name}</span>
-                  </button>
-                ))}
+            {catalogPickerMode !== 'closed' && (
+              <div className="space-y-2 rounded-xl border border-[var(--fp-border)] bg-[var(--fp-panel)] p-2.5">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="font-bold text-[var(--fp-gold)]">
+                    {catalogPickerMode === 'replace'
+                      ? 'اختر خامة من الكتالوج لاستبدال الرول المحدد:'
+                      : 'اختر خامة من الكتالوج لإضافتها للمنصة:'}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setCatalogPickerMode((m) => (m === 'replace' ? 'add' : 'replace'))}
+                      className="text-[var(--fp-cyan)] hover:underline"
+                    >
+                      {catalogPickerMode === 'replace' ? 'التبديل إلى إضافة جديدة' : 'استبدال الرول المحدد'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCatalogPickerMode('closed')}
+                      className="text-[var(--fp-muted)] hover:text-[var(--fp-text)]"
+                    >
+                      إغلاق
+                    </button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  {catalog.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      data-testid={`gallery-catalog-item-${item.id}`}
+                      onClick={() => void handleSelectCatalogItem(item.id)}
+                      className="flex items-center gap-2 rounded-lg border border-[var(--fp-border)] bg-[var(--fp-surface-alt)] p-1.5 text-right hover:border-[var(--fp-gold)]"
+                    >
+                      <img
+                        src={item.textureUrl || item.imageUrl}
+                        alt={item.name}
+                        className="h-9 w-9 shrink-0 rounded object-cover"
+                        referrerPolicy="no-referrer"
+                      />
+                      <span className="truncate text-[11px] font-semibold">{item.name}</span>
+                    </button>
+                  ))}
+                </div>
               </div>
             )}
 
@@ -523,6 +852,60 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
             </div>
 
             <div className="space-y-1.5 border-t border-[var(--fp-border)] pt-2 text-xs">
+              <div className="space-y-1">
+                <label className="flex items-center justify-between cursor-pointer">
+                  <span className="font-semibold text-[var(--fp-text)]">
+                    فرش كامل أرضية المعرض من الرول المحدد
+                  </span>
+                  <input
+                    type="checkbox"
+                    data-testid="gallery-toggle-carpet-floor"
+                    checked={Boolean(gallery.carpetFloorFromSelectedRoll)}
+                    onChange={(e) =>
+                      updateGallery((prev) => ({
+                        ...prev,
+                        carpetFloorFromSelectedRoll: e.target.checked,
+                      }))
+                    }
+                    className="accent-[#F5C451]"
+                  />
+                </label>
+                {gallery.carpetFloorFromSelectedRoll && selectedRoll && selectedUv && (
+                  <div
+                    data-testid="gallery-carpet-floor-readout"
+                    className="rounded-lg border border-[var(--fp-gold)]/30 bg-amber-500/10 px-2 py-1 text-[10px] text-[var(--fp-gold)]"
+                  >
+                    {(() => {
+                      const floorUv = computeShowroomFloorUvRepeat(selectedRoll, 52, 38);
+                      return (
+                        <span>
+                          مفروش تلقائياً بـ «{selectedRoll.name}» · تكرار{' '}
+                          <span className="font-num" dir="ltr">
+                            {formatNum(floorUv.repeatX, 1)}×{formatNum(floorUv.repeatY, 1)}
+                          </span>{' '}
+                          (وحدة{' '}
+                          <span className="font-num" dir="ltr">
+                            {formatNum(selectedUv.repeatWidthCmDisplay)}×{formatNum(selectedUv.repeatLengthCmDisplay)} cm
+                          </span>
+                          )
+                        </span>
+                      );
+                    })()}
+                  </div>
+                )}
+              </div>
+              <label className="flex items-center justify-between cursor-pointer">
+                <span>رولات المعرض الجانبية (خلفية الديكور)</span>
+                <input
+                  type="checkbox"
+                  data-testid="gallery-toggle-side-decor"
+                  checked={gallery.showSideDecorRolls !== false}
+                  onChange={(e) =>
+                    updateGallery((prev) => ({ ...prev, showSideDecorRolls: e.target.checked }))
+                  }
+                  className="accent-[#F5C451]"
+                />
+              </label>
               <label className="flex items-center justify-between cursor-pointer">
                 <span>لوحة عنوان المجموعة</span>
                 <input
@@ -590,7 +973,34 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
                 />
               </label>
 
-              {/* Built-in 5 wavy designs quick swap */}
+              {/* Replace Material Image Actions (preserves roll height, diameter, position & resets crop) */}
+              <div className="grid grid-cols-2 gap-1.5">
+                <label
+                  data-testid="gallery-replace-image-btn"
+                  className="flex cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-[var(--fp-cyan)]/50 bg-sky-500/10 px-2 py-1.5 text-[11px] font-bold text-[var(--fp-cyan)] hover:bg-sky-500/20"
+                >
+                  <ImagePlus className="h-3.5 w-3.5" />
+                  <span>استبدال الصورة</span>
+                  <input
+                    type="file"
+                    data-testid="gallery-replace-image-input"
+                    accept="image/png,image/jpeg,image/webp"
+                    className="hidden"
+                    onChange={handleReplaceSelectedRollImage}
+                  />
+                </label>
+                <button
+                  type="button"
+                  data-testid="gallery-replace-catalog-btn"
+                  onClick={() => setCatalogPickerMode('replace')}
+                  className="flex items-center justify-center gap-1.5 rounded-lg border border-[var(--fp-border)] px-2 py-1.5 text-[11px] font-semibold hover:border-[var(--fp-gold)]"
+                >
+                  <Layers className="h-3.5 w-3.5 text-[var(--fp-gold)]" />
+                  <span>تبديل من الكتالوج</span>
+                </button>
+              </div>
+
+              {/* Built-in 5 wavy designs quick swap (uses unified pipeline to reset crop & compute ratio) */}
               <div className="space-y-1">
                 <span className="text-[11px] text-[var(--fp-muted)]">تبديل سريع بتصاميم الموج الافتراضية</span>
                 <div className="grid grid-cols-5 gap-1">
@@ -598,12 +1008,13 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
                     <button
                       key={des.id}
                       type="button"
+                      data-testid={`gallery-quick-design-${des.id}`}
                       onClick={() =>
-                        updateSelectedRoll((r) => ({
-                          ...r,
+                        void applySourceToRollById(selectedRoll.id, {
                           name: des.name,
                           imageUrl: des.imageUrl,
-                        }))
+                          catalogItemId: null,
+                        })
                       }
                       title={des.name}
                       className={`overflow-hidden rounded border ${
@@ -718,7 +1129,7 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
                 ) : (
                   <div className="grid grid-cols-2 gap-2">
                     <label className="space-y-1">
-                      <span className="text-[10px] text-[var(--fp-muted)]">عرض الوحدة (cm)</span>
+                      <span className="text-[10px] text-[var(--fp-muted)]">عرض الوحدة الأساسي (cm)</span>
                       <EnglishNumberInput
                         data-testid="gallery-repeat-width-input"
                         value={selectedRoll.repeatWidthCm}
@@ -734,7 +1145,7 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
                       />
                     </label>
                     <label className="space-y-1">
-                      <span className="text-[10px] text-[var(--fp-muted)]">طول الوحدة (cm)</span>
+                      <span className="text-[10px] text-[var(--fp-muted)]">طول الوحدة الأساسي (cm)</span>
                       <EnglishNumberInput
                         data-testid="gallery-repeat-length-input"
                         value={selectedRoll.repeatLengthCm}
@@ -753,8 +1164,8 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
                 )}
 
                 <div className="flex items-center justify-between text-[11px] text-[var(--fp-muted)]">
-                  <span className="font-num">
-                    المعادل: {formatNum(selectedUv.repeatWidthCmDisplay)}×{formatNum(selectedUv.repeatLengthCmDisplay)} cm ({formatNum(selectedUv.verticalRepeats)} رأسياً)
+                  <span data-testid="gallery-effective-unit-readout" className="font-num">
+                    الفعلي: {formatNum(selectedUv.repeatWidthCmDisplay)}×{formatNum(selectedUv.repeatLengthCmDisplay)} cm ({formatNum(selectedUv.verticalRepeats)} رأسياً)
                   </span>
                   <button
                     type="button"
@@ -780,7 +1191,10 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
                     <button
                       key={deg}
                       type="button"
-                      onClick={() => updateSelectedRoll((r) => ({ ...r, orientationDeg: deg }))}
+                      data-testid={`gallery-orient-${deg}`}
+                      onClick={() =>
+                        updateSelectedRoll((r) => applyRollOrientationUpdate(r, deg))
+                      }
                       className={`rounded-md border py-1 text-xs font-num font-bold ${
                         selectedRoll.orientationDeg === deg
                           ? 'border-[var(--fp-gold)] bg-amber-500/15 text-[var(--fp-gold)]'
@@ -824,19 +1238,35 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
           repeatWidthCm={selectedUv.repeatWidthCmDisplay}
           repeatLengthCm={selectedUv.repeatLengthCmDisplay}
           aspectLocked={selectedRoll.aspectLocked}
+          orientationDeg={selectedRoll.orientationDeg}
           cropRect={selectedRoll.cropRect}
           allowCropEdit={true}
           allowApplyToScene={true}
           onClose={() => setPreviewModalOpen(false)}
           onApply={(next) => {
-            updateSelectedRoll((r) => ({
-              ...applyRollRepeatUpdate(r, {
-                repeatWidthCm: next.repeatWidthCm,
-                repeatLengthCm: next.repeatLengthCm,
+            const isRot90 = selectedRoll.orientationDeg === 90 || selectedRoll.orientationDeg === 270;
+            const nextBaseW = isRot90 ? next.repeatLengthCm : next.repeatWidthCm;
+            const nextBaseL = isRot90 ? next.repeatWidthCm : next.repeatLengthCm;
+            updateSelectedRoll((r) => {
+              let updated = applyRollRepeatUpdate(r, {
+                repeatWidthCm: nextBaseW,
+                repeatLengthCm: nextBaseL,
                 aspectLocked: next.aspectLocked,
-              }),
-              ...(next.cropRect ? { cropRect: next.cropRect } : {}),
-            }));
+              });
+              if (next.cropRect) {
+                if (next.naturalWidth && next.naturalHeight) {
+                  updated = applyRollCropUpdate(
+                    { ...updated, repeatLengthCm: nextBaseL },
+                    next.cropRect,
+                    next.naturalWidth,
+                    next.naturalHeight,
+                  );
+                } else {
+                  updated = { ...updated, cropRect: next.cropRect };
+                }
+              }
+              return updated;
+            });
             setPreviewModalOpen(false);
             pushToast('success', 'تم تطبيق القص ومقاس التكرار على الرول المحدد.');
           }}

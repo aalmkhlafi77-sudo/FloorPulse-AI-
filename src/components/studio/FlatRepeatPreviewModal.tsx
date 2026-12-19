@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { X, Check, Grid3X3 } from 'lucide-react';
 import { EnglishNumberInput } from '../common/EnglishInputs';
-import { GalleryCropRect } from '../../types';
+import { GalleryCropRect, GalleryPatternOrientation } from '../../types';
 import { normalizeCropRect } from '../../engines/gallery/rollGalleryMath';
 import { formatNum } from '../../utils/format';
 
@@ -12,6 +12,7 @@ interface FlatRepeatPreviewModalProps {
   repeatWidthCm: number;
   repeatLengthCm: number;
   aspectLocked: boolean;
+  orientationDeg?: GalleryPatternOrientation;
   cropRect?: GalleryCropRect;
   allowCropEdit?: boolean;
   allowApplyToScene?: boolean;
@@ -27,6 +28,8 @@ interface FlatRepeatPreviewModalProps {
     repeatLengthCm: number;
     aspectLocked: boolean;
     cropRect?: GalleryCropRect;
+    naturalWidth?: number;
+    naturalHeight?: number;
   }) => void;
 }
 
@@ -41,6 +44,7 @@ export function FlatRepeatPreviewModal({
   repeatWidthCm,
   repeatLengthCm,
   aspectLocked,
+  orientationDeg = 0,
   cropRect,
   allowCropEdit = false,
   allowApplyToScene = true,
@@ -97,7 +101,8 @@ export function FlatRepeatPreviewModal({
     canvas.width = cW;
     canvas.height = cH;
 
-    ctx.fillStyle = '#0B1220';
+    // Neutral calibration background so color fidelity matches original asset cleanly
+    ctx.fillStyle = '#1E242E';
     ctx.fillRect(0, 0, cW, cH);
 
     if (!imgEl) return;
@@ -123,15 +128,28 @@ export function FlatRepeatPreviewModal({
     const sw = Math.max(2, Math.round(crop.width * imgEl.naturalWidth));
     const sh = Math.max(2, Math.round(crop.height * imgEl.naturalHeight));
 
+    const rot90 = orientationDeg === 90 || orientationDeg === 270;
+    const tileBuf = document.createElement('canvas');
+    const maxTileBuf = 512;
+    const bScale = Math.min(1, maxTileBuf / Math.max(sw, sh));
+    const bw = Math.max(16, Math.round(sw * bScale));
+    const bh = Math.max(16, Math.round(sh * bScale));
+    tileBuf.width = rot90 ? bh : bw;
+    tileBuf.height = rot90 ? bw : bh;
+    const tCtx = tileBuf.getContext('2d');
+    if (tCtx) {
+      tCtx.save();
+      tCtx.translate(tileBuf.width / 2, tileBuf.height / 2);
+      tCtx.rotate((orientationDeg * Math.PI) / 180);
+      tCtx.drawImage(imgEl, sx, sy, sw, sh, -bw / 2, -bh / 2, bw, bh);
+      tCtx.restore();
+    }
+
     ctx.save();
     for (let r = 0; r < 3; r++) {
       for (let c = 0; c < 3; c++) {
         ctx.drawImage(
-          imgEl,
-          sx,
-          sy,
-          sw,
-          sh,
+          tileBuf,
           startX + c * tileW,
           startY + r * tileH,
           tileW,
@@ -160,11 +178,29 @@ export function FlatRepeatPreviewModal({
       ctx.setLineDash([]);
     }
     ctx.restore();
-  }, [open, imgEl, wCm, lCm, crop, showSeams]);
+  }, [open, imgEl, wCm, lCm, crop, orientationDeg, showSeams]);
 
   if (!open) return null;
 
   const baseRatio = Math.max(0.1, wCm / Math.max(1, lCm));
+
+  const handleCropChange = (nextCropRaw: GalleryCropRect) => {
+    const nextCrop = normalizeCropRect(nextCropRaw);
+    setCrop(nextCrop);
+    if (imgEl && imgEl.naturalWidth > 0 && imgEl.naturalHeight > 0) {
+      const cw = Math.max(1, nextCrop.width * imgEl.naturalWidth);
+      const ch = Math.max(1, nextCrop.height * imgEl.naturalHeight);
+      const cropAspect = cw / ch;
+      const effectiveAspect = orientationDeg === 90 || orientationDeg === 270 ? 1 / cropAspect : cropAspect;
+      if (locked) {
+        const nextW = Number(Math.max(10, Math.min(800, lCm * effectiveAspect)).toFixed(2));
+        setWCm(nextW);
+        onChangeParams?.({ repeatWidthCm: nextW, repeatLengthCm: lCm, aspectLocked: locked, cropRect: nextCrop });
+        return;
+      }
+    }
+    onChangeParams?.({ repeatWidthCm: wCm, repeatLengthCm: lCm, aspectLocked: locked, cropRect: nextCrop });
+  };
 
   const updateW = (nextW: number) => {
     const safeW = Math.max(10, Math.min(800, nextW));
@@ -269,11 +305,12 @@ export function FlatRepeatPreviewModal({
 
         {allowCropEdit && (
           <div className="rounded-xl border border-[var(--fp-border)] bg-[var(--fp-surface)]/70 p-3 space-y-2">
-            <div className="flex items-center justify-between text-xs font-bold text-[var(--fp-cyan)]">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-[var(--fp-cyan)]">
               <span>إطار قص وحدة التكرار من التصميم الكامل (قبل اللف على الرول)</span>
               <button
                 type="button"
-                onClick={() => setCrop({ x: 0, y: 0, width: 1, height: 1 })}
+                data-testid="flat-preview-reset-crop"
+                onClick={() => handleCropChange({ x: 0, y: 0, width: 1, height: 1 })}
                 className="text-[11px] font-semibold text-[var(--fp-muted)] hover:text-[var(--fp-text)]"
               >
                 إعادة الإطار كاملًا 100%
@@ -284,12 +321,13 @@ export function FlatRepeatPreviewModal({
                 <span className="text-[var(--fp-muted)] font-num">X بدء ({Math.round(crop.x * 100)}%)</span>
                 <input
                   type="range"
+                  data-testid="flat-crop-x"
                   min="0"
                   max="80"
                   value={Math.round(crop.x * 100)}
                   onChange={(e) => {
                     const nextX = Number(e.target.value) / 100;
-                    setCrop((prev) => normalizeCropRect({ ...prev, x: nextX }));
+                    handleCropChange({ ...crop, x: nextX });
                   }}
                   className="w-full accent-[#38BDF8]"
                 />
@@ -298,12 +336,13 @@ export function FlatRepeatPreviewModal({
                 <span className="text-[var(--fp-muted)] font-num">Y بدء ({Math.round(crop.y * 100)}%)</span>
                 <input
                   type="range"
+                  data-testid="flat-crop-y"
                   min="0"
                   max="80"
                   value={Math.round(crop.y * 100)}
                   onChange={(e) => {
                     const nextY = Number(e.target.value) / 100;
-                    setCrop((prev) => normalizeCropRect({ ...prev, y: nextY }));
+                    handleCropChange({ ...crop, y: nextY });
                   }}
                   className="w-full accent-[#38BDF8]"
                 />
@@ -312,12 +351,13 @@ export function FlatRepeatPreviewModal({
                 <span className="text-[var(--fp-muted)] font-num">العرض ({Math.round(crop.width * 100)}%)</span>
                 <input
                   type="range"
+                  data-testid="flat-crop-w"
                   min="15"
                   max="100"
                   value={Math.round(crop.width * 100)}
                   onChange={(e) => {
                     const nextW = Number(e.target.value) / 100;
-                    setCrop((prev) => normalizeCropRect({ ...prev, width: nextW }));
+                    handleCropChange({ ...crop, width: nextW });
                   }}
                   className="w-full accent-[#F5C451]"
                 />
@@ -326,17 +366,24 @@ export function FlatRepeatPreviewModal({
                 <span className="text-[var(--fp-muted)] font-num">الارتفاع ({Math.round(crop.height * 100)}%)</span>
                 <input
                   type="range"
+                  data-testid="flat-crop-h"
                   min="15"
                   max="100"
                   value={Math.round(crop.height * 100)}
                   onChange={(e) => {
                     const nextH = Number(e.target.value) / 100;
-                    setCrop((prev) => normalizeCropRect({ ...prev, height: nextH }));
+                    handleCropChange({ ...crop, height: nextH });
                   }}
                   className="w-full accent-[#F5C451]"
                 />
               </label>
             </div>
+            {imgEl && imgEl.naturalWidth > 0 && (
+              <div className="text-[10px] text-[var(--fp-muted)] font-num">
+                أبعاد المنطقة المختارة: {Math.round(crop.width * imgEl.naturalWidth)} × {Math.round(crop.height * imgEl.naturalHeight)} px
+                (الأصل: {imgEl.naturalWidth} × {imgEl.naturalHeight} px · تدوير: {orientationDeg}°)
+              </div>
+            )}
           </div>
         )}
 
@@ -362,6 +409,8 @@ export function FlatRepeatPreviewModal({
                     repeatLengthCm: lCm,
                     aspectLocked: locked,
                     cropRect: allowCropEdit ? crop : undefined,
+                    naturalWidth: imgEl?.naturalWidth,
+                    naturalHeight: imgEl?.naturalHeight,
                   })
                 }
                 className="flex items-center gap-1.5 rounded-lg bg-[#F5C451] px-4 py-1.5 font-extrabold text-[#080F1D] hover:brightness-105"

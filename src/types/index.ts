@@ -481,6 +481,9 @@ export interface RollGalleryState {
   showCollectionTitle: boolean;
   showHeightIndicator: boolean;
   showMaterialNames: boolean;
+  showSideDecorRolls?: boolean;
+  neutralLighting?: boolean;
+  carpetFloorFromSelectedRoll?: boolean;
   selectedRollId: string | null;
   rolls: RollGalleryItem[];
   updatedAt: string;

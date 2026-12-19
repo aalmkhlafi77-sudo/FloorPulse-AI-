@@ -97,13 +97,9 @@ export function normalizeCropRect(rect?: GalleryCropRect): GalleryCropRect {
 }
 
 /**
- * Computes exact cylindrical UV repeat counts preserving physical aspect ratio
+ * Computes exact cylindrical UV repeat counts preserving physical aspect ratio,
+ * swapping effective width & length cleanly on 90°/270° pattern orientations,
  * and linking `repeat_cm` <=> `repeat_count` modes bidirectionally.
- *
- * Example on a 4 m roll:
- * - `scaleMode = 'repeat_count'`, `repeatCountVertical = 4` => repeatLength = 100 cm
- * - `scaleMode = 'repeat_count'`, `repeatCountVertical = 3` => repeatLength = 133.33 cm
- * - `scaleMode = 'repeat_count'`, `repeatCountVertical = 8` => repeatLength = 50 cm
  */
 export function computeRollUvMetrics(roll: Pick<
   RollGalleryItem,
@@ -114,14 +110,19 @@ export function computeRollUvMetrics(roll: Pick<
   | 'repeatLengthCm'
   | 'repeatCountVertical'
   | 'aspectLocked'
->): RollUvMetrics {
+> & Partial<Pick<RollGalleryItem, 'orientationDeg'>>): RollUvMetrics {
   const heightM = clampNumber(roll.heightM, GALLERY_LIMITS.MIN_HEIGHT_M, GALLERY_LIMITS.MAX_HEIGHT_M);
   const diameterM = clampNumber(roll.diameterCm, GALLERY_LIMITS.MIN_DIAMETER_CM, GALLERY_LIMITS.MAX_DIAMETER_CM) / 100;
   const circumferenceM = Math.PI * diameterM;
 
   const baseWcm = clampNumber(roll.repeatWidthCm, GALLERY_LIMITS.MIN_REPEAT_CM, GALLERY_LIMITS.MAX_REPEAT_CM);
   const baseLcm = clampNumber(roll.repeatLengthCm, GALLERY_LIMITS.MIN_REPEAT_CM, GALLERY_LIMITS.MAX_REPEAT_CM);
-  const aspectRatio = baseWcm / Math.max(0.001, baseLcm);
+  const isRotated90 = roll.orientationDeg === 90 || roll.orientationDeg === 270;
+
+  // When rotated 90° or 270°, physical X/Y repeat dimensions swap cleanly
+  const physWcm = isRotated90 ? baseLcm : baseWcm;
+  const physLcm = isRotated90 ? baseWcm : baseLcm;
+  const rotatedAspect = physWcm / Math.max(0.001, physLcm);
 
   let effectiveRepeatLengthM: number;
   let effectiveRepeatWidthM: number;
@@ -135,11 +136,11 @@ export function computeRollUvMetrics(roll: Pick<
     );
     effectiveRepeatLengthM = heightM / verticalRepeats;
     effectiveRepeatWidthM = roll.aspectLocked
-      ? effectiveRepeatLengthM * aspectRatio
-      : baseWcm / 100;
+      ? effectiveRepeatLengthM * rotatedAspect
+      : physWcm / 100;
   } else {
-    effectiveRepeatLengthM = baseLcm / 100;
-    effectiveRepeatWidthM = baseWcm / 100;
+    effectiveRepeatLengthM = physLcm / 100;
+    effectiveRepeatWidthM = physWcm / 100;
     verticalRepeats = heightM / effectiveRepeatLengthM;
   }
 
@@ -156,6 +157,31 @@ export function computeRollUvMetrics(roll: Pick<
   };
 }
 
+/**
+ * Computes exact UV repeat counts for covering the full showroom floor (width x depth in meters)
+ * cleanly synced to the selected roll's effective repeat width/length and rotation.
+ */
+export function computeShowroomFloorUvRepeat(
+  roll: Parameters<typeof computeRollUvMetrics>[0],
+  floorWidthM = 52,
+  floorDepthM = 38,
+): {
+  repeatX: number;
+  repeatY: number;
+  effectiveRepeatWidthM: number;
+  effectiveRepeatLengthM: number;
+} {
+  const uv = computeRollUvMetrics(roll);
+  const repeatX = Math.max(1, floorWidthM / Math.max(0.05, uv.effectiveRepeatWidthM));
+  const repeatY = Math.max(1, floorDepthM / Math.max(0.05, uv.effectiveRepeatLengthM));
+  return {
+    repeatX,
+    repeatY,
+    effectiveRepeatWidthM: uv.effectiveRepeatWidthM,
+    effectiveRepeatLengthM: uv.effectiveRepeatLengthM,
+  };
+}
+
 /** Updates a roll item when the user switches scale mode or edits repeat cm / repeat count. */
 export function applyRollRepeatUpdate(
   roll: RollGalleryItem,
@@ -169,7 +195,9 @@ export function applyRollRepeatUpdate(
   const nextHeightM = clampNumber(patch.heightM ?? roll.heightM, GALLERY_LIMITS.MIN_HEIGHT_M, GALLERY_LIMITS.MAX_HEIGHT_M);
   const nextLocked = patch.aspectLocked ?? roll.aspectLocked;
   const nextMode = patch.scaleMode ?? roll.scaleMode;
-  const ratio = Math.max(0.05, roll.repeatWidthCm / Math.max(1, roll.repeatLengthCm));
+  const isRotated90 = roll.orientationDeg === 90 || roll.orientationDeg === 270;
+  const baseRatio = Math.max(0.05, roll.repeatWidthCm / Math.max(1, roll.repeatLengthCm));
+  const rotatedRatio = isRotated90 ? 1 / baseRatio : baseRatio;
 
   let repeatWidthCm = roll.repeatWidthCm;
   let repeatLengthCm = roll.repeatLengthCm;
@@ -181,30 +209,41 @@ export function applyRollRepeatUpdate(
       GALLERY_LIMITS.MIN_REPEAT_COUNT,
       GALLERY_LIMITS.MAX_REPEAT_COUNT,
     );
-    repeatLengthCm = (nextHeightM / repeatCountVertical) * 100;
-    if (nextLocked) {
-      repeatWidthCm = repeatLengthCm * ratio;
-    }
+    const physLcm = (nextHeightM / repeatCountVertical) * 100;
+    const physWcm = nextLocked
+      ? physLcm * rotatedRatio
+      : isRotated90
+        ? roll.repeatLengthCm
+        : roll.repeatWidthCm;
+    repeatWidthCm = isRotated90 ? physLcm : physWcm;
+    repeatLengthCm = isRotated90 ? physWcm : physLcm;
   } else if (patch.repeatLengthCm !== undefined) {
     repeatLengthCm = clampNumber(patch.repeatLengthCm, GALLERY_LIMITS.MIN_REPEAT_CM, GALLERY_LIMITS.MAX_REPEAT_CM);
     if (nextLocked) {
-      repeatWidthCm = clampNumber(repeatLengthCm * ratio, GALLERY_LIMITS.MIN_REPEAT_CM, GALLERY_LIMITS.MAX_REPEAT_CM);
+      repeatWidthCm = clampNumber(repeatLengthCm * baseRatio, GALLERY_LIMITS.MIN_REPEAT_CM, GALLERY_LIMITS.MAX_REPEAT_CM);
     }
-    repeatCountVertical = nextHeightM / (repeatLengthCm / 100);
+    const physLcm = isRotated90 ? repeatWidthCm : repeatLengthCm;
+    repeatCountVertical = nextHeightM / (physLcm / 100);
   } else if (patch.repeatWidthCm !== undefined) {
     repeatWidthCm = clampNumber(patch.repeatWidthCm, GALLERY_LIMITS.MIN_REPEAT_CM, GALLERY_LIMITS.MAX_REPEAT_CM);
     if (nextLocked) {
-      repeatLengthCm = clampNumber(repeatWidthCm / ratio, GALLERY_LIMITS.MIN_REPEAT_CM, GALLERY_LIMITS.MAX_REPEAT_CM);
-      repeatCountVertical = nextHeightM / (repeatLengthCm / 100);
+      repeatLengthCm = clampNumber(repeatWidthCm / baseRatio, GALLERY_LIMITS.MIN_REPEAT_CM, GALLERY_LIMITS.MAX_REPEAT_CM);
     }
+    const physLcm = isRotated90 ? repeatWidthCm : repeatLengthCm;
+    repeatCountVertical = nextHeightM / (physLcm / 100);
   } else if (patch.heightM !== undefined) {
     if (nextMode === 'repeat_count') {
-      repeatLengthCm = (nextHeightM / Math.max(0.25, repeatCountVertical)) * 100;
-      if (nextLocked) {
-        repeatWidthCm = repeatLengthCm * ratio;
-      }
+      const physLcm = (nextHeightM / Math.max(0.25, repeatCountVertical)) * 100;
+      const physWcm = nextLocked
+        ? physLcm * rotatedRatio
+        : isRotated90
+          ? roll.repeatLengthCm
+          : roll.repeatWidthCm;
+      repeatWidthCm = isRotated90 ? physLcm : physWcm;
+      repeatLengthCm = isRotated90 ? physWcm : physLcm;
     } else {
-      repeatCountVertical = nextHeightM / Math.max(0.1, repeatLengthCm / 100);
+      const physLcm = isRotated90 ? repeatWidthCm : repeatLengthCm;
+      repeatCountVertical = nextHeightM / Math.max(0.1, physLcm / 100);
     }
   }
 
@@ -221,6 +260,126 @@ export function applyRollRepeatUpdate(
   };
 }
 
+/**
+ * Rotates a roll's pattern orientation (0/90/180/270) while swapping physical width & length
+ * and syncing vertical repeat count so rectangular designs never squash or shrink.
+ */
+export function applyRollOrientationUpdate(
+  roll: RollGalleryItem,
+  nextOrientation: GalleryPatternOrientation,
+): RollGalleryItem {
+  const isNext90 = nextOrientation === 90 || nextOrientation === 270;
+  const physLcm = isNext90 ? roll.repeatWidthCm : roll.repeatLengthCm;
+  const nextCount = clampNumber(
+    roll.heightM / Math.max(0.1, physLcm / 100),
+    GALLERY_LIMITS.MIN_REPEAT_COUNT,
+    GALLERY_LIMITS.MAX_REPEAT_COUNT,
+  );
+  return {
+    ...roll,
+    orientationDeg: nextOrientation,
+    repeatCountVertical: round2Gallery(nextCount),
+  };
+}
+
+export interface RollMaterialSourceInput {
+  name: string;
+  imageUrl: string;
+  catalogItemId?: string | null;
+  naturalWidth?: number;
+  naturalHeight?: number;
+  documentedRepeatM?: number;
+  heightM?: number;
+}
+
+/**
+ * Unified material pipeline across upload, catalog pick, quick swap, and replace.
+ * Always resets cropRect to full bounds, computes aspect from natural image dimensions,
+ * preserves roll placement & geometry (heightM, diameterCm, wrapStartAngleDeg), and swaps cleanly.
+ */
+export function applyMaterialSourceToRoll(
+  roll: RollGalleryItem,
+  source: RollMaterialSourceInput,
+): RollGalleryItem {
+  const hasNatural =
+    source.naturalWidth !== undefined &&
+    source.naturalHeight !== undefined &&
+    source.naturalWidth > 0 &&
+    source.naturalHeight > 0;
+  const naturalAspect = hasNatural ? source.naturalWidth! / source.naturalHeight! : 1;
+
+  const baseLengthCm =
+    source.documentedRepeatM && source.documentedRepeatM > 0
+      ? clampNumber(source.documentedRepeatM * 100, GALLERY_LIMITS.MIN_REPEAT_CM, GALLERY_LIMITS.MAX_REPEAT_CM)
+      : clampNumber(roll.repeatLengthCm || 100, GALLERY_LIMITS.MIN_REPEAT_CM, GALLERY_LIMITS.MAX_REPEAT_CM);
+  const baseWidthCm = clampNumber(
+    baseLengthCm * naturalAspect,
+    GALLERY_LIMITS.MIN_REPEAT_CM,
+    GALLERY_LIMITS.MAX_REPEAT_CM,
+  );
+
+  const nextHeightM = clampNumber(
+    source.heightM ?? roll.heightM,
+    GALLERY_LIMITS.MIN_HEIGHT_M,
+    GALLERY_LIMITS.MAX_HEIGHT_M,
+  );
+  const isRot90 = roll.orientationDeg === 90 || roll.orientationDeg === 270;
+  const physLcm = isRot90 ? baseWidthCm : baseLengthCm;
+  const nextCount = clampNumber(
+    nextHeightM / Math.max(0.1, physLcm / 100),
+    GALLERY_LIMITS.MIN_REPEAT_COUNT,
+    GALLERY_LIMITS.MAX_REPEAT_COUNT,
+  );
+
+  const { cropRect: _droppedCrop, ...rollWithoutCrop } = roll;
+  return {
+    ...rollWithoutCrop,
+    name: source.name,
+    imageUrl: source.imageUrl,
+    catalogItemId: source.catalogItemId !== undefined ? source.catalogItemId : null,
+    heightM: round2Gallery(nextHeightM),
+    repeatWidthCm: round2Gallery(baseWidthCm),
+    repeatLengthCm: round2Gallery(baseLengthCm),
+    repeatCountVertical: round2Gallery(nextCount),
+    aspectLocked: true,
+  };
+}
+
+/** Updates cropRect and recalculates unit aspect ratio strictly from the cropped pixel region. */
+export function applyRollCropUpdate(
+  roll: RollGalleryItem,
+  cropRect: GalleryCropRect,
+  naturalWidth: number,
+  naturalHeight: number,
+): RollGalleryItem {
+  const norm = normalizeCropRect(cropRect);
+  const cw = Math.max(1, norm.width * (naturalWidth > 0 ? naturalWidth : 1000));
+  const ch = Math.max(1, norm.height * (naturalHeight > 0 ? naturalHeight : 1000));
+  const croppedAspect = cw / ch;
+
+  const baseLengthCm = clampNumber(roll.repeatLengthCm || 100, GALLERY_LIMITS.MIN_REPEAT_CM, GALLERY_LIMITS.MAX_REPEAT_CM);
+  const baseWidthCm = clampNumber(
+    baseLengthCm * croppedAspect,
+    GALLERY_LIMITS.MIN_REPEAT_CM,
+    GALLERY_LIMITS.MAX_REPEAT_CM,
+  );
+  const isRot90 = roll.orientationDeg === 90 || roll.orientationDeg === 270;
+  const physLcm = isRot90 ? baseWidthCm : baseLengthCm;
+  const nextCount = clampNumber(
+    roll.heightM / Math.max(0.1, physLcm / 100),
+    GALLERY_LIMITS.MIN_REPEAT_COUNT,
+    GALLERY_LIMITS.MAX_REPEAT_COUNT,
+  );
+
+  return {
+    ...roll,
+    cropRect: norm,
+    repeatWidthCm: round2Gallery(baseWidthCm),
+    repeatLengthCm: round2Gallery(baseLengthCm),
+    repeatCountVertical: round2Gallery(nextCount),
+  };
+}
+
 export interface GalleryRowLayout {
   positionsX: number[];
   totalSpanM: number;
@@ -232,7 +391,7 @@ export interface GalleryRowLayout {
 
 /**
  * Computes exact non-overlapping X positions on the shared plinth and auto-frames
- * the perspective camera so every roll fits comfortably inside the viewport.
+ * the perspective camera so every roll commands the showroom viewport comfortably.
  */
 export function computeGalleryRowLayout(
   rolls: Pick<RollGalleryItem, 'heightM' | 'diameterCm'>[],
@@ -270,12 +429,12 @@ export function computeGalleryRowLayout(
 
   const vFovRad = (fovDeg * Math.PI) / 180;
   const hFovRad = 2 * Math.atan(Math.tan(vFovRad / 2) * Math.max(0.6, aspect));
-  // Frame full height (plinth + rolls + headroom) and full row width (+ margin)
-  const paddedHeight = maxHeightM + 1.35;
-  const paddedWidth = Math.max(3.6, rawWidth + 1.6);
+  // Balanced showroom hero framing: keeps full plinth, side bay racks peek, and cornice cleanly inside frame
+  const paddedHeight = maxHeightM + 1.05;
+  const paddedWidth = Math.max(3.6, rawWidth + 1.55);
   const distV = paddedHeight / (2 * Math.tan(vFovRad / 2));
   const distH = paddedWidth / (2 * Math.tan(hFovRad / 2));
-  const cameraDistance = Math.max(distV, distH) * 1.12;
+  const cameraDistance = Math.max(distV, distH) * 1.06;
 
   return {
     positionsX,
@@ -283,7 +442,7 @@ export function computeGalleryRowLayout(
     maxHeightM,
     maxDiameterM,
     cameraDistance,
-    cameraTargetY: maxHeightM * 0.48 + 0.12,
+    cameraTargetY: maxHeightM * 0.5 + 0.08,
   };
 }
 
@@ -339,10 +498,13 @@ export function createInitialRollGalleryState(rollCount = 5): RollGalleryState {
   return {
     collectionName: 'موكيت من الجدار إلى الجدار',
     template: 'dark_showroom',
-    spacingCm: 34,
+    spacingCm: 28,
     showCollectionTitle: true,
     showHeightIndicator: true,
     showMaterialNames: true,
+    showSideDecorRolls: true,
+    neutralLighting: false,
+    carpetFloorFromSelectedRoll: false,
     selectedRollId: rolls[0]?.id ?? null,
     rolls,
     updatedAt: new Date().toISOString(),
