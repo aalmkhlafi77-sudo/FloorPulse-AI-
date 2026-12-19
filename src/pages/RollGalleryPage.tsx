@@ -561,44 +561,48 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
             </div>
           </div>
 
-          {/* 3D WebGL Showroom Viewport OR Side-by-Side Original vs 3/4 Roll Comparison */}
-          {viewPreset === 'compare' && selectedRoll && selectedUv ? (
-            <div
-              data-testid="gallery-comparison-view"
-              className="grid grid-cols-1 gap-3 md:grid-cols-2 md:h-[420px]"
-            >
+          {/* 3D WebGL Showroom Viewport + Optional Side-by-Side Original Comparison (stable canvas mount) */}
+          <div
+            data-testid={viewPreset === 'compare' && selectedRoll && selectedUv ? 'gallery-comparison-view' : undefined}
+            className={
+              viewPreset === 'compare' && selectedRoll && selectedUv
+                ? 'grid grid-cols-1 gap-3 md:grid-cols-2 md:h-[420px]'
+                : ''
+            }
+          >
+            {viewPreset === 'compare' && selectedRoll && selectedUv && (
               <OriginalDesignComparisonPane
                 roll={selectedRoll}
                 effectiveWidthCm={selectedUv.repeatWidthCmDisplay}
                 effectiveLengthCm={selectedUv.repeatLengthCmDisplay}
               />
-              <div className="flex flex-col rounded-xl border border-[var(--fp-border)] bg-[var(--fp-panel)] p-2 h-full min-h-[340px]">
+            )}
+            <div
+              className={
+                viewPreset === 'compare' && selectedRoll && selectedUv
+                  ? 'flex flex-col rounded-xl border border-[var(--fp-border)] bg-[var(--fp-panel)] p-2 h-full min-h-[340px]'
+                  : ''
+              }
+            >
+              {viewPreset === 'compare' && selectedRoll && selectedUv && (
                 <div className="flex items-center justify-between px-1 pb-1.5 text-xs">
                   <span className="font-extrabold text-[var(--fp-cyan)]">المعاينة على الرول 3/4</span>
                   <span className="text-[10px] font-num text-[var(--fp-muted)]">
                     H {formatNum(selectedRoll.heightM)}m · Ø {formatNum(selectedRoll.diameterCm)}cm
                   </span>
                 </div>
-                <div className="flex-1 min-h-0">
-                  <RollGalleryCanvas3D
-                    ref={canvasRef}
-                    gallery={gallery}
-                    catalog={catalog}
-                    viewPreset={viewPreset}
-                    onSelectRoll={(id) => updateGallery((prev) => ({ ...prev, selectedRollId: id }))}
-                  />
-                </div>
+              )}
+              <div className={viewPreset === 'compare' && selectedRoll && selectedUv ? 'flex-1 min-h-0' : ''}>
+                <RollGalleryCanvas3D
+                  ref={canvasRef}
+                  gallery={gallery}
+                  catalog={catalog}
+                  viewPreset={viewPreset}
+                  onSelectRoll={(id) => updateGallery((prev) => ({ ...prev, selectedRollId: id }))}
+                />
               </div>
             </div>
-          ) : (
-            <RollGalleryCanvas3D
-              ref={canvasRef}
-              gallery={gallery}
-              catalog={catalog}
-              viewPreset={viewPreset}
-              onSelectRoll={(id) => updateGallery((prev) => ({ ...prev, selectedRollId: id }))}
-            />
-          )}
+          </div>
 
           {/* Roll Order Strip Cards (user's hero collection only) */}
           <section className="rounded-2xl border border-[var(--fp-border)] bg-[var(--fp-surface)] p-3 space-y-2.5">

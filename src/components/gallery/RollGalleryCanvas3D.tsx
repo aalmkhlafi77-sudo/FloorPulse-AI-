@@ -122,19 +122,19 @@ const SIDE_DECOR_PALETTES: Array<{ baseHex: string; stripeHex: string; capRgb: [
   { baseHex: '#50473d', stripeHex: '#39322a', capRgb: [80, 71, 61] },
 ];
 
-function detectSoftwareGl(): boolean {
+let cachedIsSoftwareGl: boolean | null = null;
+
+function isSoftwareRenderer(gl: WebGLRenderingContext | WebGL2RenderingContext): boolean {
+  if (cachedIsSoftwareGl !== null) return cachedIsSoftwareGl;
   try {
-    const probeCanvas = document.createElement('canvas');
-    const gl = probeCanvas.getContext('webgl2') || probeCanvas.getContext('webgl');
-    if (!gl) return true;
     const ext = gl.getExtension('WEBGL_debug_renderer_info');
     const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
     const gpu = String(gl.getParameter(param) ?? '');
-    gl.getExtension('WEBGL_lose_context')?.loseContext();
-    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+    cachedIsSoftwareGl = /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
   } catch {
-    return true;
+    cachedIsSoftwareGl = true;
   }
+  return cachedIsSoftwareGl;
 }
 
 function loadDomImage(src: string): Promise<HTMLImageElement | null> {
@@ -416,27 +416,44 @@ function buildPlainGallerySurfaceCanvas(
   return buildPlainCarpetSurface(img, config, widthM, lengthM, 1024, 1024) ?? buildProcessedRollCanvas(img, roll);
 }
 
-function disposeMaterialTextures(mat: THREE.Material | THREE.Material[]): void {
+function disposeMaterialTextures(
+  mat: THREE.Material | THREE.Material[],
+  protectedTextures?: Set<THREE.Texture>,
+  seenMaterials?: Set<THREE.Material>,
+  seenTextures?: Set<THREE.Texture>,
+): void {
   const list = Array.isArray(mat) ? mat : [mat];
   list.forEach((m) => {
+    if (seenMaterials?.has(m)) return;
+    seenMaterials?.add(m);
     for (const key of Object.keys(m)) {
       const val = (m as unknown as Record<string, unknown>)[key];
       if (val && (val as THREE.Texture).isTexture) {
-        (val as THREE.Texture).dispose();
+        const tex = val as THREE.Texture;
+        if (protectedTextures?.has(tex) || seenTextures?.has(tex)) continue;
+        seenTextures?.add(tex);
+        tex.dispose();
       }
     }
     m.dispose();
   });
 }
 
-function disposeObjectSubtree(root: THREE.Object3D): void {
+function disposeObjectSubtree(
+  root: THREE.Object3D,
+  protectedTextures?: Set<THREE.Texture>,
+): void {
+  const seenGeos = new Set<THREE.BufferGeometry>();
+  const seenMaterials = new Set<THREE.Material>();
+  const seenTextures = new Set<THREE.Texture>();
   root.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
-    if (mesh.geometry) {
+    if (mesh.geometry && !seenGeos.has(mesh.geometry)) {
+      seenGeos.add(mesh.geometry);
       mesh.geometry.dispose();
     }
     if (mesh.material) {
-      disposeMaterialTextures(mesh.material);
+      disposeMaterialTextures(mesh.material, protectedTextures, seenMaterials, seenTextures);
     }
   });
 }
@@ -539,6 +556,7 @@ export const RollGalleryCanvas3D = forwardRef<RollGalleryCanvasHandle, RollGalle
           const ctx = threeRef.current;
           const mount = mountRef.current;
           if (!ctx || !mount) return null;
+          if (ctx.renderer.getContext()?.isContextLost()) return null;
 
           const { renderer, scene, camera, selectionRingsById } = ctx;
           const prevW = mount.clientWidth || 1280;
@@ -673,28 +691,53 @@ export const RollGalleryCanvas3D = forwardRef<RollGalleryCanvasHandle, RollGalle
       const container = containerRef.current;
       if (!mount || !container) return;
 
-      const isSoftwareGl = detectSoftwareGl();
+      const canvasEl = document.createElement('canvas');
+      const attrs: WebGLContextAttributes = {
+        antialias: cachedIsSoftwareGl === null ? true : !cachedIsSoftwareGl,
+        preserveDrawingBuffer: true,
+        powerPreference: 'default',
+        alpha: false,
+      };
+      const glCtx =
+        (canvasEl.getContext('webgl2', attrs) as WebGL2RenderingContext | null) ||
+        (canvasEl.getContext('webgl', attrs) as WebGLRenderingContext | null);
+
+      if (!glCtx || glCtx.isContextLost()) {
+        setWebglError('تعذّر إنشاء سياق العرض ثلاثي الأبعاد (WebGL). أعد تحميل الصفحة أو فعّل تسريع الرسوميات في المتصفح.');
+        return;
+      }
+
+      const isSoftwareGl = isSoftwareRenderer(glCtx);
       let renderer: THREE.WebGLRenderer;
       try {
         renderer = new THREE.WebGLRenderer({
-          antialias: !isSoftwareGl,
+          canvas: canvasEl,
+          context: glCtx,
+          antialias: attrs.antialias,
           preserveDrawingBuffer: true,
-          powerPreference: 'high-performance',
+          powerPreference: 'default',
         });
       } catch {
         setWebglError('متصفحك لا يدعم WebGL أو تم تعطيل الرسوميات ثلاثية الأبعاد.');
         return;
       }
 
+      setWebglError(null);
+      setContextLost(false);
+
+      const theme0 = TEMPLATE_THEMES[galleryRef.current.template];
       renderer.outputColorSpace = THREE.SRGBColorSpace;
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
       renderer.toneMappingExposure = 1.0;
+      renderer.setClearColor(theme0.bgHex, 1);
       renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
       renderer.shadowMap.enabled = !isSoftwareGl;
       renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
-      const initW = container.clientWidth || 960;
-      const initH = container.clientHeight || 540;
+      let lastCanvasW = container.clientWidth || 960;
+      let lastCanvasH = container.clientHeight || 540;
+      const initW = lastCanvasW;
+      const initH = lastCanvasH;
       renderer.setSize(initW, initH, false);
       renderer.domElement.style.width = '100%';
       renderer.domElement.style.height = '100%';
@@ -703,7 +746,6 @@ export const RollGalleryCanvas3D = forwardRef<RollGalleryCanvasHandle, RollGalle
       mount.appendChild(renderer.domElement);
 
       const scene = new THREE.Scene();
-      const theme0 = TEMPLATE_THEMES[galleryRef.current.template];
       scene.background = new THREE.Color(theme0.bgHex);
       scene.fog = new THREE.Fog(theme0.fogHex, 15, 44);
 
@@ -735,47 +777,71 @@ export const RollGalleryCanvas3D = forwardRef<RollGalleryCanvasHandle, RollGalle
       const bumpTex = createWeaveBumpTexture(maxAniso);
       const contactShadowTex = createContactShadowTexture();
 
+      const protectedTextures = new Set<THREE.Texture>([bumpTex, contactShadowTex, envMap]);
+
       let frameId = 0;
       let timerId = 0;
+      let fallbackStageTimerId = 0;
+      let activeSync: WebGLSync | null = null;
       let renderBusy = false;
       let renderDirty = false;
       let disposed = false;
       let suppressControlsEvents = false;
       let syncSeq = 0;
-      const clock = new THREE.Clock();
+      let lastFrameMs = performance.now();
+
+      const clearActiveSync = () => {
+        if (!activeSync) return;
+        const gl = renderer.getContext() as WebGL2RenderingContext | null;
+        if (gl && !gl.isContextLost() && typeof gl.deleteSync === 'function') {
+          gl.deleteSync(activeSync);
+        }
+        activeSync = null;
+      };
 
       const afterDraw = (cb: () => void) => {
-        const gl = renderer.getContext() as WebGL2RenderingContext;
-        if (!gl || typeof gl.fenceSync !== 'function') {
+        const gl = renderer.getContext() as WebGL2RenderingContext | null;
+        if (!gl || gl.isContextLost() || typeof gl.fenceSync !== 'function') {
           timerId = window.setTimeout(cb, 50);
           return;
         }
+        clearActiveSync();
         const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+        activeSync = sync;
         gl.flush();
+        const startedAt = performance.now();
         const poll = () => {
-          if (disposed) return;
-          const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
+          if (disposed || gl.isContextLost()) {
+            clearActiveSync();
+            return;
+          }
+          const timedOut = performance.now() - startedAt > 1200;
+          const state = sync && !timedOut ? gl.getSyncParameter(sync, gl.SYNC_STATUS) : gl.SIGNALED;
           if (state === gl.UNSIGNALED) {
-            timerId = window.setTimeout(poll, 5);
+            timerId = window.setTimeout(poll, 8);
           } else {
-            if (sync) gl.deleteSync(sync);
-            timerId = window.setTimeout(cb, 45);
+            clearActiveSync();
+            timerId = window.setTimeout(cb, 32);
           }
         };
-        timerId = window.setTimeout(poll, 5);
+        timerId = window.setTimeout(poll, 8);
       };
 
       const requestRender = () => {
-        if (disposed) return;
+        if (disposed || renderer.getContext().isContextLost()) return;
         if (renderBusy) {
           renderDirty = true;
           return;
         }
         renderBusy = true;
-        frameId = requestAnimationFrame(() => {
-          if (disposed) return;
+        frameId = requestAnimationFrame((nowMs) => {
+          if (disposed || renderer.getContext().isContextLost()) {
+            renderBusy = false;
+            return;
+          }
           renderDirty = false;
-          const dt = Math.min(0.1, clock.getDelta());
+          const dt = Math.min(0.1, Math.max(0.001, (nowMs - lastFrameMs) / 1000));
+          lastFrameMs = nowMs;
           const state = threeRef.current;
 
           if (state && state.transitionActive && state.desiredCamPos && state.desiredTarget) {
@@ -867,6 +933,9 @@ export const RollGalleryCanvas3D = forwardRef<RollGalleryCanvasHandle, RollGalle
         const w = containerRef.current.clientWidth;
         const h = containerRef.current.clientHeight;
         if (w <= 0 || h <= 0) return;
+        if (w === lastCanvasW && h === lastCanvasH) return;
+        lastCanvasW = w;
+        lastCanvasH = h;
         camera.aspect = w / h;
         camera.updateProjectionMatrix();
         renderer.setSize(w, h, false);
@@ -949,7 +1018,7 @@ export const RollGalleryCanvas3D = forwardRef<RollGalleryCanvasHandle, RollGalle
         }
 
         // Rebuild showroom architecture
-        disposeObjectSubtree(stageGroup);
+        disposeObjectSubtree(stageGroup, protectedTextures);
         stageGroup.clear();
 
         const plinthH = 0.14;
@@ -1217,11 +1286,17 @@ export const RollGalleryCanvas3D = forwardRef<RollGalleryCanvasHandle, RollGalle
         const selFloorRoll = g.rolls.find((r) => r.id === g.selectedRollId) ?? g.rolls[0];
         const hadFloorImgBefore = selFloorRoll ? imageCache.has(selFloorRoll.imageUrl) : true;
 
-        // Build stage + lighting IMMEDIATELY synchronously so WebGL never paints an initial blank frame
+        // Build stage + lighting synchronously, and avoid blocking SwiftShader with a premature empty-stage draw
         const { layout, floorMesh, createFloorMaterial } = buildStageAndLightsSync(g);
-        requestRender();
-
         const urls = Array.from(new Set(g.rolls.map((r) => r.imageUrl)));
+        const allCached = urls.every((u) => imageCache.has(u));
+        clearTimeout(fallbackStageTimerId);
+        if (!allCached && rollsGroup.children.length === 0) {
+          fallbackStageTimerId = window.setTimeout(() => {
+            if (!disposed && seq === syncSeq) requestRender();
+          }, 250);
+        }
+
         await Promise.all(
           urls.map(async (u) => {
             if (!imageCache.has(u)) {
@@ -1230,16 +1305,17 @@ export const RollGalleryCanvas3D = forwardRef<RollGalleryCanvasHandle, RollGalle
             }
           }),
         );
+        clearTimeout(fallbackStageTimerId);
         if (disposed || seq !== syncSeq || !threeRef.current) return;
 
         if (g.carpetFloorFromSelectedRoll && selFloorRoll && !hadFloorImgBefore) {
           const loadedFloorImg = imageCache.get(selFloorRoll.imageUrl) ?? null;
-          disposeMaterialTextures(floorMesh.material);
+          disposeMaterialTextures(floorMesh.material, protectedTextures);
           floorMesh.material = createFloorMaterial(g, loadedFloorImg);
         }
 
         const plinthH = 0.14;
-        disposeObjectSubtree(rollsGroup);
+        disposeObjectSubtree(rollsGroup, protectedTextures);
         rollsGroup.clear();
         const clickableMeshes: THREE.Object3D[] = [];
         const rollGroupsById = new Map<string, THREE.Group>();
@@ -1392,6 +1468,8 @@ export const RollGalleryCanvas3D = forwardRef<RollGalleryCanvasHandle, RollGalle
         disposed = true;
         cancelAnimationFrame(frameId);
         clearTimeout(timerId);
+        clearTimeout(fallbackStageTimerId);
+        clearActiveSync();
         ro.disconnect();
         controls.removeEventListener('start', onControlsStart);
         controls.removeEventListener('change', onControlsChange);
@@ -1400,12 +1478,13 @@ export const RollGalleryCanvas3D = forwardRef<RollGalleryCanvasHandle, RollGalle
         renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
         renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
         controls.dispose();
-        disposeObjectSubtree(stageGroup);
-        disposeObjectSubtree(rollsGroup);
+        disposeObjectSubtree(stageGroup, protectedTextures);
+        disposeObjectSubtree(rollsGroup, protectedTextures);
         bumpTex.dispose();
         contactShadowTex.dispose();
         envMap.dispose();
         renderer.dispose();
+        mount.innerHTML = '';
         threeRef.current = null;
       };
     }, []);
