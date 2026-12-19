@@ -57,6 +57,15 @@ import {
   compareHallOrientations,
   generateHallRugLayout,
 } from '../../engines/areaRug/rugLayoutEngine';
+import { inheritRugIntoHallConfig } from '../../engines/areaRug/rugPlacement';
+import {
+  canEditSecondarySide,
+  resolveEffectiveStudioSide,
+} from '../../engines/studio/studioSide';
+import {
+  PlainCarpetCatalogSavePayload,
+  PlainCarpetPanel,
+} from './PlainCarpetPanel';
 
 interface StudioControlsProps {
   studio: StudioState;
@@ -70,6 +79,8 @@ interface StudioControlsProps {
     recordHistory?: boolean,
   ) => void;
   onOpenRectifyModal: (rugId: string) => void;
+  onOpenPlainCarpetRectify: () => void;
+  onSavePlainCarpetToCatalog: (payload: PlainCarpetCatalogSavePayload) => Promise<void> | void;
   onActivateRugTool: () => void;
   onUploadRugAltTexture: (e: ChangeEvent<HTMLInputElement>) => void;
   onSelectScene: (scene: RoomScene) => void;
@@ -104,6 +115,7 @@ interface StudioControlsProps {
 
 const LAYING_MODES: { id: LayingMode; label: string }[] = [
   { id: 'wall_to_wall', label: 'جدار إلى جدار' },
+  { id: 'plain_carpet', label: 'موكيت سادة' },
   { id: 'mosque_rows', label: 'صفوف مساجد' },
   { id: 'tiles_grid', label: 'كاربت تايلز / بلاط' },
   { id: 'center_rug', label: 'سجاد قطع وسطي' },
@@ -125,6 +137,8 @@ export function StudioControls({
   areaRugLayout,
   onUpdateAreaRugLayout,
   onOpenRectifyModal,
+  onOpenPlainCarpetRectify,
+  onSavePlainCarpetToCatalog,
   onActivateRugTool,
   onUploadRugAltTexture,
   onSelectScene,
@@ -180,8 +194,11 @@ export function StudioControls({
     cutWidthM: studio.cutWidthM,
   });
 
+  const isPlainCarpet = activeLayer.layingMode === 'plain_carpet';
   const isNonLegacyAreaRug =
     activeLayer.layingMode === 'center_rug' && !areaRugLayout.legacyRepeatMode;
+  const effectiveSide = resolveEffectiveStudioSide(studio);
+  const showSideBadge = canEditSecondarySide(studio.compareMode);
 
   const roomSpec = useMemo(
     () => ({
@@ -238,7 +255,12 @@ export function StudioControls({
     recordHistory = false,
   ) => {
     onUpdateAreaRugLayout((prev) => {
-      const nextCfg = { ...prev.hallConfig, ...patch };
+      const hasCustomizationPatch = Object.keys(patch).length > 0;
+      const nextCfg: AreaRugHallConfig = {
+        ...prev.hallConfig,
+        ...patch,
+        ...(hasCustomizationPatch ? { hallCustomized: true } : {}),
+      };
       if (nextCfg.pattern === 'custom') {
         return { ...prev, hallConfig: nextCfg };
       }
@@ -412,7 +434,7 @@ export function StudioControls({
       <AccordionGroup
         id="materials"
         title="الخامات والكتالوج"
-        meta={`الجانب ${studio.activeSide}`}
+        meta={showSideBadge ? `الجانب ${effectiveSide}` : undefined}
         open={openGroups.materials}
         onToggle={toggleGroup}
       >
@@ -421,6 +443,7 @@ export function StudioControls({
             <button
               key={m.id}
               type="button"
+              data-testid={`laying-mode-${m.id}`}
               onClick={() => onUpdateLayer({ layingMode: m.id }, true)}
               className={`rounded-lg border py-1.5 text-[11px] font-semibold ${
                 activeLayer.layingMode === m.id
@@ -432,6 +455,16 @@ export function StudioControls({
             </button>
           ))}
         </div>
+
+        {isPlainCarpet && (
+          <PlainCarpetPanel
+            activeLayer={activeLayer}
+            catalog={catalog}
+            onUpdateLayer={onUpdateLayer}
+            onOpenCropRectify={onOpenPlainCarpetRectify}
+            onSavePlainCarpetToCatalog={onSavePlainCarpetToCatalog}
+          />
+        )}
 
         {activeLayer.layingMode === 'center_rug' && areaRugLayout.legacyRepeatMode && (
           <div className="space-y-2 rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] p-2">
@@ -524,11 +557,22 @@ export function StudioControls({
                   onClick={() => {
                     onUpdateAreaRugLayout((prev) => {
                       if (modeId === 'hall') {
-                        const res = generateHallRugLayout(prev.hallConfig, roomSpec, activeLayer, prev.rugs);
+                        const sourceRug =
+                          prev.rugs.find((r) => r.id === prev.selectedRugId) ??
+                          prev.rugs[0] ??
+                          createDefaultAreaRugItem(activeLayer);
+                        const nextHallCfg = !prev.hallConfig.hallCustomized
+                          ? inheritRugIntoHallConfig(prev.hallConfig, sourceRug, {
+                              includeDimensions: true,
+                              includeDesign: true,
+                            })
+                          : prev.hallConfig;
+                        const res = generateHallRugLayout(nextHallCfg, roomSpec, activeLayer, prev.rugs);
                         return {
                           ...prev,
                           mode: 'hall',
-                          rugs: prev.hallConfig.pattern === 'custom' && prev.rugs.length > 0 ? prev.rugs : res.rugs,
+                          hallConfig: nextHallCfg,
+                          rugs: nextHallCfg.pattern === 'custom' && prev.rugs.length > 0 ? prev.rugs : res.rugs,
                           selectedRugId: res.rugs[0]?.id ?? prev.rugs[0]?.id ?? null,
                         };
                       }
@@ -778,6 +822,75 @@ export function StudioControls({
                   محرك توزيع فرش القاعات والغرف الكبيرة
                 </div>
 
+                {/* FP13-02 Explicit Inherit Dimensions / Design Buttons */}
+                <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
+                  <button
+                    type="button"
+                    data-testid="hall-inherit-dims-btn"
+                    onClick={() => {
+                      onUpdateAreaRugLayout((prev) => {
+                        const sourceRug =
+                          prev.rugs.find((r) => r.id === prev.selectedRugId) ??
+                          prev.rugs.find((r) => r.id === prev.hallConfig.inheritedFromRugId) ??
+                          prev.rugs[0] ??
+                          createDefaultAreaRugItem(activeLayer);
+                        const nextHallCfg = inheritRugIntoHallConfig(prev.hallConfig, sourceRug, {
+                          includeDimensions: true,
+                          includeDesign: false,
+                        });
+                        const res = generateHallRugLayout(nextHallCfg, roomSpec, activeLayer, prev.rugs);
+                        return {
+                          ...prev,
+                          hallConfig: nextHallCfg,
+                          rugs: nextHallCfg.pattern === 'custom' ? prev.rugs : res.rugs,
+                          selectedRugId: res.rugs[0]?.id ?? prev.selectedRugId,
+                        };
+                      }, true);
+                    }}
+                    className="rounded-lg border border-[var(--fp-gold)]/55 bg-amber-500/10 px-2 py-1 text-[10px] font-bold text-[var(--fp-gold)] hover:bg-amber-500/20"
+                  >
+                    استخدام مقاسات السجادة المحددة
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="hall-apply-design-btn"
+                    onClick={() => {
+                      onUpdateAreaRugLayout((prev) => {
+                        const sourceRug =
+                          prev.rugs.find((r) => r.id === prev.selectedRugId) ??
+                          prev.rugs.find((r) => r.id === prev.hallConfig.inheritedFromRugId) ??
+                          prev.rugs[0] ??
+                          createDefaultAreaRugItem(activeLayer);
+                        const nextHallCfg = inheritRugIntoHallConfig(prev.hallConfig, sourceRug, {
+                          includeDimensions: false,
+                          includeDesign: true,
+                        });
+                        const res = generateHallRugLayout(nextHallCfg, roomSpec, activeLayer, prev.rugs);
+                        return {
+                          ...prev,
+                          hallConfig: nextHallCfg,
+                          rugs: nextHallCfg.pattern === 'custom'
+                            ? prev.rugs.map((r) => ({
+                                ...r,
+                                catalogItemId: nextHallCfg.inheritedCatalogItemId ?? r.catalogItemId,
+                                textureUrl: nextHallCfg.inheritedTextureUrl || r.textureUrl,
+                                name: nextHallCfg.inheritedName ?? r.name,
+                                rectifyQuad: nextHallCfg.inheritedRectifyQuad,
+                                cropMargins: nextHallCfg.inheritedCropMargins,
+                                naturalWidthPx: nextHallCfg.inheritedNaturalWidthPx ?? r.naturalWidthPx,
+                                naturalHeightPx: nextHallCfg.inheritedNaturalHeightPx ?? r.naturalHeightPx,
+                              }))
+                            : res.rugs,
+                          selectedRugId: res.rugs[0]?.id ?? prev.selectedRugId,
+                        };
+                      }, true);
+                    }}
+                    className="rounded-lg border border-[var(--fp-cyan)]/55 bg-sky-500/10 px-2 py-1 text-[10px] font-bold text-[var(--fp-cyan)] hover:bg-sky-500/20"
+                  >
+                    تطبيق التصميم المحدد على جميع القطع
+                  </button>
+                </div>
+
                 <label className="block space-y-0.5">
                   <span className="text-[10px] text-[var(--fp-muted)]">نمط التوزيع الهندسي</span>
                   <select
@@ -851,7 +964,7 @@ export function StudioControls({
                   <>
                     <div className="grid grid-cols-2 gap-1.5">
                       <label className="space-y-0.5">
-                        <span className="text-[10px] text-[var(--fp-muted)]">فراغ أفقي Gap X (m)</span>
+                        <span className="text-[10px] text-[var(--fp-muted)]">فراغ أفقي (m)</span>
                         <EnglishNumberInput
                           data-testid="hall-gap-x"
                           value={areaRugLayout.hallConfig.gapX_M}
@@ -865,7 +978,7 @@ export function StudioControls({
                         />
                       </label>
                       <label className="space-y-0.5">
-                        <span className="text-[10px] text-[var(--fp-muted)]">فراغ عمودي Gap Y (m)</span>
+                        <span className="text-[10px] text-[var(--fp-muted)]">فراغ عمودي (m)</span>
                         <EnglishNumberInput
                           data-testid="hall-gap-y"
                           value={areaRugLayout.hallConfig.gapY_M}
@@ -1126,8 +1239,9 @@ export function StudioControls({
                               <span className="font-num">{deg}°</span>
                               {isRec && <span className="text-[#10B981]">الأفضل</span>}
                             </div>
-                            <div className="font-num text-[var(--fp-muted)]">
-                              {formatIntEn(res.totalPieces)} قطعة · {res.coveragePct.toFixed(1)}%
+                            <div className="mt-0.5 flex items-center justify-between gap-1 text-[var(--fp-muted)]">
+                              <span className="font-num whitespace-nowrap">{formatIntEn(res.totalPieces)} قطعة</span>
+                              <span dir="ltr" className="font-num whitespace-nowrap text-[var(--fp-text)]">{res.coveragePct.toFixed(1)}%</span>
                             </div>
                           </button>
                         );
@@ -1659,7 +1773,7 @@ export function StudioControls({
             </span>
             <input type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={onUploadCustomTexture} />
           </label>
-          {!isNonLegacyAreaRug && (
+          {!isNonLegacyAreaRug && !isPlainCarpet && (
             <button
               type="button"
               data-testid="studio-flat-repeat-preview-btn"
@@ -1984,7 +2098,7 @@ export function StudioControls({
           مواءمة المنظور مع حدود الأرضية
         </button>
 
-        {!isNonLegacyAreaRug && (() => {
+        {!isNonLegacyAreaRug && !isPlainCarpet && (() => {
           const repLenCm = Math.round((activeLayer.repeatLengthCm ?? activeLayer.tileSizeM * 100) * 10) / 10;
           const repWidCm = Math.round((activeLayer.repeatWidthCm ?? (activeLayer.tileWidthM ?? activeLayer.tileSizeM) * 100) * 10) / 10;
           const aspectLocked = activeLayer.repeatAspectLocked !== false;

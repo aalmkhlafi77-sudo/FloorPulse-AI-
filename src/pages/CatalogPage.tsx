@@ -5,6 +5,8 @@ import { AreaRugShape, CatalogItem, FlooringSystem, MaterialCategory, PileDirect
 import { parseStrictNumber, isFiniteNonNegative, isFinitePositive } from '../engines/cutting/cuttingEngine';
 import { FLOORING_SYSTEM_LABELS, MOSQUE_ROW_WIDTHS, RUG_SHAPE_LABELS, TILE_PATTERN_LABELS } from '../engines/flooring/flooringSystemsEngine';
 import { createDefaultAreaRugItem, createInitialAreaRugLayout } from '../engines/areaRug/rugPlacement';
+import { resolveEffectiveStudioSide } from '../engines/studio/studioSide';
+import { createDefaultPlainCarpetConfig } from '../engines/visualization/plainCarpetRenderer';
 import { validateAndReadImageFile } from '../services/images/imageValidation';
 import { isAllowedImageSource } from '../services/images/imagePolicy';
 import { formatCurrency, formatNum, uid } from '../utils/format';
@@ -14,7 +16,7 @@ interface CatalogPageProps {
   store: FloorPulseStore;
 }
 
-const CATEGORIES: MaterialCategory[] = ['سجاد', 'موكيت', 'باركيه', 'فينيل', 'عشب صناعي'];
+const CATEGORIES: MaterialCategory[] = ['سجاد', 'موكيت', 'موكيت سادة', 'باركيه', 'فينيل', 'عشب صناعي'];
 
 export function CatalogPage({ store }: CatalogPageProps) {
   const { catalog, persistCatalog, updateStudio, updateActiveProject, setActivePage, pushToast } = store;
@@ -49,6 +51,15 @@ export function CatalogPage({ store }: CatalogPageProps) {
   const [defaultRugShape, setDefaultRugShape] = useState<AreaRugShape>('rect');
   const [specs, setSpecs] = useState('');
   const [imageUrl, setImageUrl] = useState('');
+  const [colorCode, setColorCode] = useState('');
+  const [yarnType, setYarnType] = useState('');
+  const [pileType, setPileType] = useState('');
+  const [pileHeightMm, setPileHeightMm] = useState('');
+  const [totalThicknessMm, setTotalThicknessMm] = useState('');
+  const [installPricePerM2, setInstallPricePerM2] = useState('');
+  const [underlayPricePerM2, setUnderlayPricePerM2] = useState('');
+
+  const isPlainCategory = category === 'موكيت سادة';
 
   const resetForm = () => {
     setEditingId(null);
@@ -77,6 +88,13 @@ export function CatalogPage({ store }: CatalogPageProps) {
     setDefaultRugShape('rect');
     setSpecs('');
     setImageUrl('');
+    setColorCode('');
+    setYarnType('');
+    setPileType('');
+    setPileHeightMm('');
+    setTotalThicknessMm('');
+    setInstallPricePerM2('');
+    setUnderlayPricePerM2('');
     setError(null);
   };
 
@@ -166,24 +184,54 @@ export function CatalogPage({ store }: CatalogPageProps) {
 
     const ppb = ppbRaw !== null && Number.isInteger(ppbRaw) ? ppbRaw : 20;
 
+    const phMm = pileHeightMm.trim() ? parseStrictNumber(pileHeightMm) : undefined;
+    const ttMm = totalThicknessMm.trim() ? parseStrictNumber(totalThicknessMm) : undefined;
+    const instM2 = installPricePerM2.trim() ? parseStrictNumber(installPricePerM2) : undefined;
+    const undM2 = underlayPricePerM2.trim() ? parseStrictNumber(underlayPricePerM2) : undefined;
+    if (phMm !== undefined && (phMm === null || !isFinitePositive(phMm))) {
+      setError('ارتفاع الوبرة (mm) يجب أن يكون رقماً موجباً.');
+      return;
+    }
+    if (ttMm !== undefined && (ttMm === null || !isFinitePositive(ttMm))) {
+      setError('السماكة الإجمالية (mm) يجب أن تكون رقماً موجباً.');
+      return;
+    }
+    if (instM2 !== undefined && (instM2 === null || !isFiniteNonNegative(instM2))) {
+      setError('سعر التركيب المخصص يجب أن يكون رقماً غير سالب.');
+      return;
+    }
+    if (undM2 !== undefined && (undM2 === null || !isFiniteNonNegative(undM2))) {
+      setError('سعر اللباد المخصص يجب أن يكون رقماً غير سالب.');
+      return;
+    }
+
+    const effectiveSystem: FlooringSystem = isPlainCategory ? 'roll' : flooringSystem;
     const payload: CatalogItem = {
       id: editingId ?? uid('mat'),
       sku: sku.trim(),
       name: name.trim(),
-      collection: collection.trim() || 'مجموعة خاصة',
+      collection: collection.trim() || (isPlainCategory ? 'موكيت سادة' : 'مجموعة خاصة'),
       color: color.trim() || '-',
       category,
-      flooringSystem,
+      flooringSystem: effectiveSystem,
+      ...(isPlainCategory ? { isPlainCarpet: true } : {}),
       pricePerM2: p,
       rollWidthM: rw,
       rollLengthM: rl,
-      patternRepeatM: pr,
+      patternRepeatM: isPlainCategory ? 0 : pr,
       pileDirection,
-      ...(flooringSystem === 'tiles'
+      ...(colorCode.trim() ? { colorCode: colorCode.trim() } : {}),
+      ...(yarnType.trim() ? { yarnType: yarnType.trim() } : {}),
+      ...(pileType.trim() ? { pileType: pileType.trim() } : {}),
+      ...(phMm !== undefined && phMm !== null ? { pileHeightMm: phMm } : {}),
+      ...(ttMm !== undefined && ttMm !== null ? { totalThicknessMm: ttMm } : {}),
+      ...(instM2 !== undefined && instM2 !== null ? { installPricePerM2: instM2 } : {}),
+      ...(undM2 !== undefined && undM2 !== null ? { underlayPricePerM2: undM2 } : {}),
+      ...(effectiveSystem === 'tiles'
         ? { tileWidthCm: tw ?? 50, tileLengthCm: tl ?? 50, piecesPerBox: ppb, boxCoverageM2: bCov ?? 5, defaultTilePattern }
         : {}),
-      ...(flooringSystem === 'mosque' ? { defaultRowWidthM: rW } : {}),
-      ...(flooringSystem === 'area_rug'
+      ...(effectiveSystem === 'mosque' ? { defaultRowWidthM: rW } : {}),
+      ...(effectiveSystem === 'area_rug'
         ? {
             defaultFinishingRatePerM: fRate,
             pricingMode: rugPricingMode,
@@ -237,28 +285,55 @@ export function CatalogPage({ store }: CatalogPageProps) {
     setDefaultRugShape(item.defaultRugShape ?? 'rect');
     setSpecs(item.specs);
     setImageUrl(item.imageUrl);
+    setColorCode(item.colorCode ?? '');
+    setYarnType(item.yarnType ?? '');
+    setPileType(item.pileType ?? '');
+    setPileHeightMm(item.pileHeightMm !== undefined ? String(item.pileHeightMm) : '');
+    setTotalThicknessMm(item.totalThicknessMm !== undefined ? String(item.totalThicknessMm) : '');
+    setInstallPricePerM2(item.installPricePerM2 !== undefined ? String(item.installPricePerM2) : '');
+    setUnderlayPricePerM2(item.underlayPricePerM2 !== undefined ? String(item.underlayPricePerM2) : '');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  const convertToPlainCarpet = async (item: CatalogItem) => {
+    const next = catalog.map((c) =>
+      c.id === item.id
+        ? {
+            ...c,
+            category: 'موكيت سادة' as MaterialCategory,
+            flooringSystem: 'roll' as FlooringSystem,
+            isPlainCarpet: true,
+            patternRepeatM: 0,
+          }
+        : c,
+    );
+    const ok = await persistCatalog(next);
+    if (ok) {
+      pushToast('success', `تم تحويل "${item.name}" إلى تصنيف «موكيت سادة» مع الحفاظ على كامل البيانات.`);
+    }
+  };
+
   const applyToStudio = (item: CatalogItem) => {
-    const sys = item.flooringSystem ?? 'roll';
+    const isPlainItem = item.category === 'موكيت سادة' || item.isPlainCarpet === true;
+    const sys = isPlainItem ? 'roll' : (item.flooringSystem ?? 'roll');
     const nextMode =
-      sys === 'tiles'
-        ? 'tiles_grid'
-        : sys === 'mosque'
-          ? 'mosque_rows'
-          : sys === 'area_rug'
-            ? 'center_rug'
-            : 'wall_to_wall';
+      isPlainItem
+        ? 'plain_carpet'
+        : sys === 'tiles'
+          ? 'tiles_grid'
+          : sys === 'mosque'
+            ? 'mosque_rows'
+            : sys === 'area_rug'
+              ? 'center_rug'
+              : 'wall_to_wall';
 
     updateStudio(
       (prev) => {
-        const targetKey =
-          (prev.compareMode === 'two_models' || prev.compareMode === 'side_by_side') && prev.activeSide === 'B'
-            ? 'layerB'
-            : 'layerA';
+        const targetSide = resolveEffectiveStudioSide(prev);
+        const targetKey = targetSide === 'B' ? 'layerB' : 'layerA';
+        const layoutKey = targetSide === 'B' ? 'areaRugLayoutB' : 'areaRugLayout';
         const nextTex = item.textureUrl || item.imageUrl;
-        const shouldForceMode = sys === 'area_rug' || prev[targetKey].layingMode === 'blank';
+        const shouldForceMode = isPlainItem || sys === 'area_rug' || prev[targetKey].layingMode === 'blank';
         const updatedLayer = {
           ...prev[targetKey],
           catalogItemId: item.id,
@@ -266,6 +341,18 @@ export function CatalogPage({ store }: CatalogPageProps) {
           name: item.name,
           tileSizeM: item.patternRepeatM > 0 ? item.patternRepeatM : 1.2,
           layingMode: shouldForceMode ? nextMode : prev[targetKey].layingMode,
+          ...(isPlainItem
+            ? {
+                plainCarpet: {
+                  ...createDefaultPlainCarpetConfig(),
+                  ...(prev[targetKey].plainCarpet ?? {}),
+                  colorFidelityMode: 'original_color' as const,
+                  pileMode: (item.pileDirection === 'free' ? 'free' : 'longitudinal') as 'longitudinal' | 'free',
+                  cropMargins: { top: 0, right: 0, bottom: 0, left: 0 },
+                  rectifyQuad: undefined,
+                },
+              }
+            : {}),
           ...(item.defaultTilePattern ? { tilePattern: item.defaultTilePattern } : {}),
           ...(item.defaultRowWidthM ? { mosqueRowWidthM: item.defaultRowWidthM } : {}),
           ...(sys === 'area_rug'
@@ -279,9 +366,10 @@ export function CatalogPage({ store }: CatalogPageProps) {
             : {}),
         };
 
-        let nextAreaRugLayout = prev.areaRugLayout;
+        const curTargetLayout = targetSide === 'B' ? prev.areaRugLayoutB : prev.areaRugLayout;
+        let nextTargetAreaRugLayout = curTargetLayout;
         if (updatedLayer.layingMode === 'center_rug') {
-          const baseLayout = prev.areaRugLayout ?? createInitialAreaRugLayout(updatedLayer);
+          const baseLayout = curTargetLayout ?? createInitialAreaRugLayout(updatedLayer);
           const selId = baseLayout.selectedRugId ?? baseLayout.rugs[0]?.id;
           const nextRugs =
             baseLayout.rugs.length > 0
@@ -305,7 +393,7 @@ export function CatalogPage({ store }: CatalogPageProps) {
                     : r,
                 )
               : [createDefaultAreaRugItem(updatedLayer, { id: 'rug-primary-1' })];
-          nextAreaRugLayout = {
+          nextTargetAreaRugLayout = {
             ...baseLayout,
             legacyRepeatMode: false,
             rugs: nextRugs,
@@ -316,7 +404,7 @@ export function CatalogPage({ store }: CatalogPageProps) {
         return {
           ...prev,
           [targetKey]: updatedLayer,
-          ...(nextAreaRugLayout ? { areaRugLayout: nextAreaRugLayout } : {}),
+          ...(nextTargetAreaRugLayout ? { [layoutKey]: nextTargetAreaRugLayout } : {}),
         };
       },
       true,
@@ -326,16 +414,21 @@ export function CatalogPage({ store }: CatalogPageProps) {
   };
 
   const applyToCalculator = async (item: CatalogItem) => {
+    const isPlain = item.category === 'موكيت سادة' || item.isPlainCarpet === true;
     await updateActiveProject((p) => ({
       ...p,
       config: {
         ...p.config,
-        flooringSystem: item.flooringSystem ?? p.config.flooringSystem ?? 'roll',
+        flooringSystem: isPlain ? 'roll' : (item.flooringSystem ?? p.config.flooringSystem ?? 'roll'),
+        isPlainCarpetMode: isPlain,
+        unifyPileDirection: isPlain ? item.pileDirection !== 'free' : p.config.unifyPileDirection,
         rollWidthM: item.rollWidthM,
         rollLengthM: item.rollLengthM,
-        patternRepeatM: item.patternRepeatM,
+        patternRepeatM: isPlain ? 0 : item.patternRepeatM,
         materialPricePerM2: item.pricePerM2,
-        allowAutoRotate: item.pileDirection === 'free',
+        ...(item.installPricePerM2 !== undefined ? { installPricePerM2: item.installPricePerM2 } : {}),
+        ...(item.underlayPricePerM2 !== undefined ? { underlayPricePerM2: item.underlayPricePerM2 } : {}),
+        allowAutoRotate: isPlain ? item.pileDirection === 'free' : item.pileDirection === 'free',
         ...(item.tileWidthCm ? { tileWidthCm: item.tileWidthCm } : {}),
         ...(item.tileLengthCm ? { tileLengthCm: item.tileLengthCm } : {}),
         ...(item.piecesPerBox ? { piecesPerBox: item.piecesPerBox } : {}),
@@ -402,13 +495,25 @@ export function CatalogPage({ store }: CatalogPageProps) {
             </label>
             <label className="space-y-1">
               <span className="text-[11px] font-semibold text-[var(--fp-muted)]">التصنيف</span>
-              <select value={category} onChange={(e) => setCategory(e.target.value as MaterialCategory)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs">
+              <select
+                data-testid="catalog-category-select"
+                value={category}
+                onChange={(e) => {
+                  const nextCat = e.target.value as MaterialCategory;
+                  setCategory(nextCat);
+                  if (nextCat === 'موكيت سادة') {
+                    setFlooringSystem('roll');
+                    setPatternRepeat('0');
+                  }
+                }}
+                className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs"
+              >
                 {CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
               </select>
             </label>
             <label className="space-y-1">
               <span className="text-[11px] font-semibold text-[var(--fp-muted)]">نظام الأرضية</span>
-              <select value={flooringSystem} onChange={(e) => setFlooringSystem(e.target.value as FlooringSystem)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs">
+              <select value={isPlainCategory ? 'roll' : flooringSystem} disabled={isPlainCategory} onChange={(e) => setFlooringSystem(e.target.value as FlooringSystem)} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs disabled:opacity-60">
                 {(Object.keys(FLOORING_SYSTEM_LABELS) as FlooringSystem[]).map((sys) => (
                   <option key={sys} value={sys}>{FLOORING_SYSTEM_LABELS[sys]}</option>
                 ))}
@@ -434,15 +539,52 @@ export function CatalogPage({ store }: CatalogPageProps) {
               <span className="text-[11px] font-semibold text-[var(--fp-muted)]">طول الرول (m)</span>
               <EnglishNumberInput value={rollLength} onValueChange={setRollLength} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num" />
             </label>
-            <label className="space-y-1">
-              <span className="text-[11px] font-semibold text-[var(--fp-muted)]">تكرار النقشة (m)</span>
-              <EnglishNumberInput value={patternRepeat} onValueChange={setPatternRepeat} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num" />
-            </label>
+            {!isPlainCategory && (
+              <label className="space-y-1">
+                <span className="text-[11px] font-semibold text-[var(--fp-muted)]">تكرار النقشة (m)</span>
+                <EnglishNumberInput value={patternRepeat} onValueChange={setPatternRepeat} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num" />
+              </label>
+            )}
             <label className="space-y-1">
               <span className="text-[11px] font-semibold text-[var(--fp-muted)]">صورة الخامة (IndexedDB)</span>
               <input type="file" accept="image/png,image/jpeg,image/webp" onChange={handleImageUpload} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-1.5 text-xs" />
             </label>
           </div>
+
+          {isPlainCategory && (
+            <div className="grid grid-cols-2 gap-3 rounded-xl border border-[var(--fp-cyan)]/35 bg-[var(--fp-surface-alt)] p-3 md:grid-cols-4">
+              <label className="space-y-1">
+                <span className="text-[11px] font-semibold text-[var(--fp-muted)]">رمز اللون (اختياري)</span>
+                <input value={colorCode} onChange={(e) => setColorCode(e.target.value)} placeholder="مثال: RAL-7035" className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2 py-1.5 text-xs" />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[11px] font-semibold text-[var(--fp-muted)]">نوع الخيط (اختياري)</span>
+                <input value={yarnType} onChange={(e) => setYarnType(e.target.value)} placeholder="نايلون / بولي بروبلين" className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2 py-1.5 text-xs" />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[11px] font-semibold text-[var(--fp-muted)]">نوع الوبرة (اختياري)</span>
+                <input value={pileType} onChange={(e) => setPileType(e.target.value)} placeholder="Cut Pile / Loop" className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2 py-1.5 text-xs" />
+              </label>
+              <div className="grid grid-cols-2 gap-1.5">
+                <label className="space-y-1">
+                  <span className="text-[11px] font-semibold text-[var(--fp-muted)]">ارتفاع الوبرة (mm)</span>
+                  <EnglishNumberInput value={pileHeightMm} onValueChange={setPileHeightMm} placeholder="اختياري" className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2 py-1.5 text-xs font-num" />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[11px] font-semibold text-[var(--fp-muted)]">السماكة (mm)</span>
+                  <EnglishNumberInput value={totalThicknessMm} onValueChange={setTotalThicknessMm} placeholder="اختياري" className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2 py-1.5 text-xs font-num" />
+                </label>
+              </div>
+              <label className="space-y-1">
+                <span className="text-[11px] font-semibold text-[var(--fp-muted)]">سعر التركيب (SAR/m² اختياري)</span>
+                <EnglishNumberInput value={installPricePerM2} onValueChange={setInstallPricePerM2} placeholder="افتراضي المشروع" className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2 py-1.5 text-xs font-num" />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[11px] font-semibold text-[var(--fp-muted)]">سعر اللباد (SAR/m² اختياري)</span>
+                <EnglishNumberInput value={underlayPricePerM2} onValueChange={setUnderlayPricePerM2} placeholder="افتراضي المشروع" className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2 py-1.5 text-xs font-num" />
+              </label>
+            </div>
+          )}
 
           {flooringSystem === 'tiles' && (
             <div className="grid grid-cols-2 gap-3 rounded-xl border border-[var(--fp-border)] bg-[var(--fp-surface-alt)] p-3 md:grid-cols-5">
@@ -644,24 +786,38 @@ export function CatalogPage({ store }: CatalogPageProps) {
                     <Ruler className="h-3 w-3 text-[var(--fp-cyan)]" /> للحاسبة
                   </button>
                 </div>
-                <div className="flex items-center justify-end gap-2 pt-0.5">
-                  <button
-                    type="button"
-                    onClick={() => startEdit(item)}
-                    className="flex items-center gap-1 text-[11px] text-[var(--fp-muted)] hover:text-[var(--fp-text)]"
-                  >
-                    <Pencil className="h-3 w-3" /> تعديل
-                  </button>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await persistCatalog(catalog.filter((x) => x.id !== item.id));
-                      pushToast('info', `تم حذف "${item.name}".`);
-                    }}
-                    className="flex items-center gap-1 text-[11px] text-red-400 hover:underline"
-                  >
-                    <Trash2 className="h-3 w-3" /> حذف
-                  </button>
+                <div className="flex items-center justify-between gap-2 pt-0.5">
+                  <div>
+                    {item.category !== 'موكيت سادة' && (
+                      <button
+                        type="button"
+                        data-testid={`convert-plain-${item.id}`}
+                        onClick={() => convertToPlainCarpet(item)}
+                        className="text-[10.5px] font-semibold text-[var(--fp-cyan)] hover:underline"
+                      >
+                        تحويل لموكيت سادة
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => startEdit(item)}
+                      className="flex items-center gap-1 text-[11px] text-[var(--fp-muted)] hover:text-[var(--fp-text)]"
+                    >
+                      <Pencil className="h-3 w-3" /> تعديل
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await persistCatalog(catalog.filter((x) => x.id !== item.id));
+                        pushToast('info', `تم حذف "${item.name}".`);
+                      }}
+                      className="flex items-center gap-1 text-[11px] text-red-400 hover:underline"
+                    >
+                      <Trash2 className="h-3 w-3" /> حذف
+                    </button>
+                  </div>
                 </div>
               </div>
             </article>

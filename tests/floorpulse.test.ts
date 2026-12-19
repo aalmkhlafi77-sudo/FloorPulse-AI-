@@ -2933,4 +2933,582 @@ test('FP12-11: Backup validator strictly rejects invalid rug shapes, modes, and 
   assert.equal(validateStudioState(badShapeStudio), null);
 });
 
+// ═══════════════════════════════════════════════════════════════════════════
+// FP13 — Studio State Corrections & Professional Plain Carpet System Tests
+// ═══════════════════════════════════════════════════════════════════════════
+
+test('FP13-01: Unified effective active side rules across all 4 CompareModes & non-destructive layerB/areaRugLayoutB preservation', async () => {
+  const {
+    canEditSecondarySide,
+    resolveEffectiveLayerKey,
+    resolveEffectiveStudioLayer,
+    resolveEffectiveStudioSide,
+  } = await import('../src/engines/studio/studioSide');
+  const { createInitialAreaRugLayout, resolveEffectiveAreaRugLayout } = await import(
+    '../src/engines/areaRug/rugPlacement'
+  );
+
+  assert.equal(canEditSecondarySide('single'), false);
+  assert.equal(canEditSecondarySide('before_after'), false);
+  assert.equal(canEditSecondarySide('two_models'), true);
+  assert.equal(canEditSecondarySide('side_by_side'), true);
+
+  const base = createInitialStudioState();
+  const layoutA = createInitialAreaRugLayout({ ...base.layerA, name: 'سجادة A', textureUrl: '/assets/a.png' });
+  const layoutB = createInitialAreaRugLayout({ ...base.layerB, name: 'سجادة B', textureUrl: '/assets/b.png' });
+  layoutA.rugs[0].id = 'rug-a-only';
+  layoutB.rugs[0].id = 'rug-b-only';
+
+  const stSingle = {
+    ...base,
+    compareMode: 'single' as const,
+    activeSide: 'B' as const, // stale B while in single mode
+    layerA: { ...base.layerA, name: 'A-primary' },
+    layerB: { ...base.layerB, name: 'B-preserved' },
+    areaRugLayout: layoutA,
+    areaRugLayoutB: layoutB,
+  };
+  assert.equal(resolveEffectiveStudioSide(stSingle), 'A');
+  assert.equal(resolveEffectiveLayerKey(stSingle), 'layerA');
+  assert.equal(resolveEffectiveStudioLayer(stSingle).name, 'A-primary');
+  assert.equal(resolveEffectiveAreaRugLayout(stSingle).rugs[0].id, 'rug-a-only');
+  // B remains untouched in state
+  assert.equal(stSingle.layerB.name, 'B-preserved');
+  assert.equal(stSingle.areaRugLayoutB?.rugs[0].id, 'rug-b-only');
+
+  const stBeforeAfter = { ...stSingle, compareMode: 'before_after' as const };
+  assert.equal(resolveEffectiveStudioSide(stBeforeAfter), 'A');
+  assert.equal(resolveEffectiveAreaRugLayout(stBeforeAfter).rugs[0].id, 'rug-a-only');
+
+  const stTwoModels = { ...stSingle, compareMode: 'two_models' as const };
+  assert.equal(resolveEffectiveStudioSide(stTwoModels), 'B');
+  assert.equal(resolveEffectiveLayerKey(stTwoModels), 'layerB');
+  assert.equal(resolveEffectiveStudioLayer(stTwoModels).name, 'B-preserved');
+  assert.equal(resolveEffectiveAreaRugLayout(stTwoModels).rugs[0].id, 'rug-b-only');
+
+  const stSideBySide = { ...stSingle, compareMode: 'side_by_side' as const };
+  assert.equal(resolveEffectiveStudioSide(stSideBySide), 'B');
+  assert.equal(resolveEffectiveAreaRugLayout(stSideBySide).rugs[0].id, 'rug-b-only');
+  // Explicit side override still accesses A cleanly
+  assert.equal(resolveEffectiveAreaRugLayout(stSideBySide, 'A').rugs[0].id, 'rug-a-only');
+});
+
+test('FP13-02: Hall layout inherits selected rug dims & properties (20x12m room + 4x3m rug + 0 gaps/margins -> 20 pcs, 240 m², 100%)', async () => {
+  const {
+    createDefaultAreaRugItem,
+    createDefaultHallConfig,
+    inheritRugIntoHallConfig,
+  } = await import('../src/engines/areaRug/rugPlacement');
+  const { generateHallRugLayout } = await import('../src/engines/areaRug/rugLayoutEngine');
+
+  const layer = createInitialStudioState().layerA;
+  const quad: [{ x: number; y: number }, { x: number; y: number }, { x: number; y: number }, { x: number; y: number }] = [
+    { x: 0.05, y: 0.04 },
+    { x: 0.96, y: 0.03 },
+    { x: 0.95, y: 0.96 },
+    { x: 0.04, y: 0.95 },
+  ];
+  const selectedRug = createDefaultAreaRugItem(layer, {
+    id: 'rug-hero',
+    name: 'سجادة ملكية 4×3',
+    catalogItemId: 'cat-royal',
+    textureUrl: '/assets/textures/royal.jpg',
+    lengthM: 4,
+    widthM: 3,
+    shape: 'rect',
+    rotationDeg: 0,
+    aspectLocked: true,
+    pricingMode: 'per_piece',
+    piecePrice: 1250,
+    pricePerM2: 140,
+    rectifyQuad: quad,
+    cropMargins: { top: 0.02, right: 0.03, bottom: 0.02, left: 0.03 },
+    fringeEnabled: true,
+    neutralColorPreview: true,
+  });
+
+  // Case A: zero gaps/margins -> exact 20 rugs, 240 m², 100% coverage
+  const zeroHall = {
+    ...createDefaultHallConfig(),
+    pattern: 'grid' as const,
+    gapX_M: 0,
+    gapY_M: 0,
+    marginFrontM: 0,
+    marginBackM: 0,
+    marginLeftM: 0,
+    marginRightM: 0,
+  };
+  const inheritedBoth = inheritRugIntoHallConfig(zeroHall, selectedRug, {
+    includeDimensions: true,
+    includeDesign: true,
+  });
+  const res = generateHallRugLayout(
+    inheritedBoth,
+    { roomShape: 'rect', roomLengthM: 20, roomWidthM: 12, cutLengthM: 0, cutWidthM: 0 },
+    layer,
+  );
+  assert.equal(res.totalPieces, 20);
+  assert.equal(res.coveredAreaM2, 240);
+  assert.equal(res.coveragePct, 100);
+  assert.equal(res.rugs[0].catalogItemId, 'cat-royal');
+  assert.equal(res.rugs[0].piecePrice, 1250);
+  assert.equal(res.rugs[0].pricingMode, 'per_piece');
+  assert.deepEqual(res.rugs[0].cropMargins, selectedRug.cropMargins);
+  assert.deepEqual(res.rugs[0].rectifyQuad, quad);
+  assert.equal(res.rugs[0].fringeEnabled, true);
+  assert.equal(res.rugs[0].neutralColorPreview, true);
+
+  // Case B: explicit inherit dims preserves user-customized gaps, margins, aisles & exclusion zones
+  const customHall = {
+    ...createDefaultHallConfig(),
+    hallCustomized: true,
+    gapX_M: 0.5,
+    gapY_M: 0.4,
+    marginFrontM: 0.6,
+    marginBackM: 0.6,
+    marginLeftM: 0.5,
+    marginRightM: 0.5,
+    centerAisleWidthM: 1.8,
+    exclusionZones: [{ id: 'col-a', label: 'عمود', xNorm: 0.5, yNorm: 0.5, widthM: 1, lengthM: 1 }],
+  };
+  const inheritedDimsOnly = inheritRugIntoHallConfig(customHall, selectedRug, {
+    includeDimensions: true,
+    includeDesign: false,
+  });
+  assert.equal(inheritedDimsOnly.rugLengthM, 4);
+  assert.equal(inheritedDimsOnly.rugWidthM, 3);
+  assert.equal(inheritedDimsOnly.inheritedAspectLocked, true);
+  assert.equal(inheritedDimsOnly.gapX_M, 0.5);
+  assert.equal(inheritedDimsOnly.gapY_M, 0.4);
+  assert.equal(inheritedDimsOnly.marginFrontM, 0.6);
+  assert.equal(inheritedDimsOnly.centerAisleWidthM, 1.8);
+  assert.equal(inheritedDimsOnly.exclusionZones.length, 1);
+  assert.equal(inheritedDimsOnly.inheritedTextureUrl, undefined);
+});
+
+test('FP13-03: Plain carpet config defaults, pile angle resolution, and rgbToHex formatting', async () => {
+  const {
+    createDefaultPlainCarpetConfig,
+    resolvePlainCarpetPileAngleDeg,
+    rgbToHex,
+  } = await import('../src/engines/visualization/plainCarpetRenderer');
+
+  const def = createDefaultPlainCarpetConfig();
+  assert.equal(def.stretchMode, 'texture_preserving');
+  assert.equal(def.stretchFit, 'cover');
+  assert.equal(def.colorFidelityMode, 'original_color');
+  assert.equal(def.pileMode, 'longitudinal');
+  assert.equal(def.brightness, 1);
+  assert.equal(def.contrast, 1);
+  assert.equal(def.saturation, 1);
+
+  assert.equal(resolvePlainCarpetPileAngleDeg({ ...def, pileMode: 'longitudinal' }), 0);
+  assert.equal(resolvePlainCarpetPileAngleDeg({ ...def, pileMode: 'transverse' }), 90);
+  assert.equal(resolvePlainCarpetPileAngleDeg({ ...def, pileMode: 'rot90' }), 90);
+  assert.equal(resolvePlainCarpetPileAngleDeg({ ...def, pileMode: 'rot180' }), 180);
+  assert.equal(resolvePlainCarpetPileAngleDeg({ ...def, pileMode: 'rot270' }), 270);
+  assert.equal(resolvePlainCarpetPileAngleDeg({ ...def, pileMode: 'free', pileAngleDeg: 37 }), 37);
+
+  assert.equal(rgbToHex(0, 128, 255), '#0080FF');
+  assert.equal(rgbToHex(300, -10, 15.6), '#FF0010');
+});
+
+test('FP13-04: isRollPlainCarpet resolves explicit flag and linked catalog category accurately', async () => {
+  const { isRollPlainCarpet } = await import('../src/engines/gallery/rollGalleryMath');
+  const cat = [
+    { id: 'c-plain', category: 'موكيت سادة' as const, isPlainCarpet: true },
+    { id: 'c-plain-cat-only', category: 'موكيت سادة' as const },
+    { id: 'c-pat', category: 'موكيت' as const, isPlainCarpet: false },
+  ];
+
+  assert.equal(isRollPlainCarpet({ isPlainCarpet: true, catalogItemId: 'c-pat' }, cat), true);
+  assert.equal(isRollPlainCarpet({ isPlainCarpet: false, catalogItemId: 'c-plain' }, cat), false);
+  assert.equal(isRollPlainCarpet({ catalogItemId: 'c-plain' }, cat), true);
+  assert.equal(isRollPlainCarpet({ catalogItemId: 'c-plain-cat-only' }, cat), true);
+  assert.equal(isRollPlainCarpet({ catalogItemId: 'c-pat' }, cat), false);
+  assert.equal(isRollPlainCarpet({ catalogItemId: null }, cat), false);
+});
+
+test('FP13-05: Roll Gallery plain carpet creation & source switch preserves geometry and clamps scale', async () => {
+  const { createRollGalleryItem } = await import('../src/engines/gallery/rollGalleryMath');
+  const roll = createRollGalleryItem(0, {
+    id: 'r-plain-1',
+    heightM: 4,
+    diameterCm: 52,
+    isPlainCarpet: true,
+    plainCarpetScale: 10, // should clamp to 4
+  });
+  assert.equal(roll.isPlainCarpet, true);
+  assert.equal(roll.plainCarpetScale, 4);
+
+  const updated = applyMaterialSourceToRoll(
+    {
+      ...roll,
+      cropRect: { x: 0.1, y: 0.1, width: 0.8, height: 0.8 },
+    },
+    {
+      name: 'رمادي حجري سادة',
+      imageUrl: '/assets/textures/stone.jpg',
+      catalogItemId: 'cat-stone',
+      naturalWidth: 800,
+      naturalHeight: 1600,
+      isPlainCarpet: true,
+      plainCarpetScale: 0.1, // clamps to 0.25
+    },
+  );
+  assert.equal(updated.heightM, 4);
+  assert.equal(updated.diameterCm, 52);
+  assert.equal(updated.cropRect, undefined);
+  assert.equal(updated.isPlainCarpet, true);
+  assert.equal(updated.plainCarpetScale, 0.25);
+});
+
+test('FP13-06: Plain carpet roll calculator on 6x4, 6x5, and L-shape rooms with patternRepeatM=0 & unified pile direction', () => {
+  const baseCfg = { rollWidthM: 4, rollLengthM: 25, allowAutoRotate: false, patternRepeatM: 0, cuttingAllowanceM: 0 };
+
+  const p6x4 = calcRoomCutPlan(
+    'plain',
+    { id: 'r1', name: '6×4', shape: 'rect', lengthM: 6, widthM: 4, cutLengthM: 0, cutWidthM: 0, isPlainCarpet: true, status: 'قيد الانتظار' },
+    baseCfg,
+  );
+  assert.equal(p6x4.netAreaM2, 24);
+  assert.equal(p6x4.orderedAreaM2, 24);
+  assert.equal(p6x4.wasteAreaM2, 0);
+
+  const p6x5 = calcRoomCutPlan(
+    'plain',
+    { id: 'r2', name: '6×5', shape: 'rect', lengthM: 6, widthM: 5, cutLengthM: 0, cutWidthM: 0, isPlainCarpet: true, status: 'قيد الانتظار' },
+    baseCfg,
+  );
+  assert.equal(p6x5.netAreaM2, 30);
+  assert.ok(p6x5.orderedAreaM2 >= 30);
+  assert.equal(p6x5.orientation, 'normal');
+  assert.equal(p6x5.strips.every((st) => (st.allowanceLengthM ?? 0) === 0 && !st.isRotated), true);
+
+  const pL = calcRoomCutPlan(
+    'plain',
+    { id: 'r3', name: 'L-shape', shape: 'lshape', lengthM: 7, widthM: 6, cutLengthM: 2, cutWidthM: 2, isPlainCarpet: true, status: 'قيد الانتظار' },
+    baseCfg,
+  );
+  assert.equal(pL.netAreaM2, 38);
+  assert.ok(pL.orderedAreaM2 >= 38);
+  assert.equal(pL.orientation, 'normal');
+  assert.equal(pL.strips.every((st) => !st.isRotated), true);
+});
+
+test('FP13-07: Studio undo/redo deep-clones plainCarpet config (cropMargins, rectifyQuad) and areaRugLayoutB', async () => {
+  const { createInitialAreaRugLayout } = await import('../src/engines/areaRug/rugPlacement');
+  const { createDefaultPlainCarpetConfig } = await import('../src/engines/visualization/plainCarpetRenderer');
+
+  const initial = createInitialStudioState();
+  const s0 = {
+    ...initial,
+    layerA: {
+      ...initial.layerA,
+      layingMode: 'plain_carpet' as const,
+      plainCarpet: createDefaultPlainCarpetConfig({ brightness: 1.0, pileMode: 'longitudinal' }),
+    },
+    areaRugLayoutB: createInitialAreaRugLayout(initial.layerB),
+  };
+  let stack = createInitialStudioHistory(s0);
+
+  const q: [{ x: number; y: number }, { x: number; y: number }, { x: number; y: number }, { x: number; y: number }] = [
+    { x: 0.1, y: 0.1 },
+    { x: 0.9, y: 0.1 },
+    { x: 0.9, y: 0.9 },
+    { x: 0.1, y: 0.9 },
+  ];
+  const s1 = {
+    ...s0,
+    layerA: {
+      ...s0.layerA,
+      plainCarpet: {
+        ...s0.layerA.plainCarpet!,
+        brightness: 1.18,
+        pileMode: 'rot90' as const,
+        pileAngleDeg: 90,
+        cropMargins: { top: 0.05, right: 0.04, bottom: 0.05, left: 0.04 },
+        rectifyQuad: q,
+      },
+    },
+    areaRugLayoutB: {
+      ...s0.areaRugLayoutB!,
+      rugs: [{ ...s0.areaRugLayoutB!.rugs[0], lengthM: 4.2 }],
+    },
+  };
+  stack = pushStudioHistory(stack, s1);
+
+  // Mutating original quad after push must not affect snapshot
+  q[0].x = 0.49;
+
+  const undone = stepStudioHistory(stack, s1, -1);
+  assert.ok(undone);
+  assert.equal(undone!.state.layerA.plainCarpet?.brightness, 1.0);
+  assert.equal(undone!.state.layerA.plainCarpet?.pileMode, 'longitudinal');
+  assert.notEqual(undone!.state.areaRugLayoutB?.rugs[0].lengthM, 4.2);
+
+  const redone = stepStudioHistory(undone!.stack, undone!.state, 1);
+  assert.ok(redone);
+  assert.equal(redone!.state.layerA.plainCarpet?.brightness, 1.18);
+  assert.equal(redone!.state.layerA.plainCarpet?.pileMode, 'rot90');
+  assert.equal(redone!.state.layerA.plainCarpet?.rectifyQuad?.[0].x, 0.1);
+  assert.equal(redone!.state.areaRugLayoutB?.rugs[0].lengthM, 4.2);
+});
+
+test('FP13-08: Backup preserves "موكيت سادة" category (not demoted to "موكيت") & optional technical specs', () => {
+  const studio = createInitialStudioState();
+  const plainItem = {
+    ...SEED_CATALOG[0],
+    id: 'mat-plain-1',
+    name: 'موكيت بيج سادة فاخر',
+    category: 'موكيت سادة' as const,
+    flooringSystem: 'roll' as const,
+    isPlainCarpet: true,
+    patternRepeatM: 0,
+    colorCode: 'RAL-1015',
+    yarnType: 'Nylon 6.6',
+    pileType: 'Cut Pile',
+    pileHeightMm: 9.5,
+    totalThicknessMm: 12,
+    installPricePerM2: 18,
+    underlayPricePerM2: 14,
+  };
+
+  const ser = serializeAndValidateBackup(
+    buildBackupEnvelope({
+      projects: [],
+      activeProjectId: null,
+      catalog: [plainItem],
+      customScenes: [],
+      schedules: [],
+      studio,
+    }),
+  );
+  assert.equal(ser.ok, true);
+  const parsed = parseAndValidateBackup(ser.json!);
+  assert.equal(parsed.ok, true);
+  const item = parsed.envelope!.data.catalog[0];
+  assert.equal(item.category, 'موكيت سادة');
+  assert.equal(item.isPlainCarpet, true);
+  assert.equal(item.colorCode, 'RAL-1015');
+  assert.equal(item.yarnType, 'Nylon 6.6');
+  assert.equal(item.pileType, 'Cut Pile');
+  assert.equal(item.pileHeightMm, 9.5);
+  assert.equal(item.totalThicknessMm, 12);
+  assert.equal(item.installPricePerM2, 18);
+  assert.equal(item.underlayPricePerM2, 14);
+});
+
+test('FP13-09: Backup round-trips StudioState plainCarpet, areaRugLayoutB & hall inherited* fields', async () => {
+  const { createInitialAreaRugLayout } = await import('../src/engines/areaRug/rugPlacement');
+  const { createDefaultPlainCarpetConfig } = await import('../src/engines/visualization/plainCarpetRenderer');
+
+  const studio = createInitialStudioState();
+  const layoutA = createInitialAreaRugLayout(studio.layerA);
+  layoutA.hallConfig.hallCustomized = true;
+  layoutA.hallConfig.inheritedFromRugId = 'rug-hero-1';
+  layoutA.hallConfig.inheritedName = 'سجادة التراث';
+  layoutA.hallConfig.inheritedAspectLocked = true;
+  layoutA.hallConfig.inheritedPricingMode = 'per_piece';
+  layoutA.hallConfig.inheritedPiecePrice = 1100;
+  layoutA.hallConfig.inheritedCropMargins = { top: 0.02, right: 0.02, bottom: 0.02, left: 0.02 };
+
+  const layoutB = createInitialAreaRugLayout(studio.layerB);
+  layoutB.mode = 'multi';
+
+  const studioFull = {
+    ...studio,
+    layerA: {
+      ...studio.layerA,
+      layingMode: 'plain_carpet' as const,
+      plainCarpet: createDefaultPlainCarpetConfig({
+        stretchMode: 'direct_stretch',
+        stretchFit: 'free',
+        pileMode: 'rot180',
+        pileAngleDeg: 180,
+        flipPileVisual: true,
+        colorFidelityMode: 'realistic_lighting',
+        disableExtractedLighting: true,
+        brightness: 1.08,
+        yarnType: 'Polypropylene',
+      }),
+    },
+    areaRugLayout: layoutA,
+    areaRugLayoutB: layoutB,
+  };
+
+  const ser = serializeAndValidateBackup(
+    buildBackupEnvelope({
+      projects: [],
+      activeProjectId: null,
+      catalog: SEED_CATALOG,
+      customScenes: [],
+      schedules: [],
+      studio: studioFull,
+    }),
+  );
+  assert.equal(ser.ok, true);
+  const parsed = parseAndValidateBackup(ser.json!);
+  assert.equal(parsed.ok, true);
+  const restored = parsed.envelope!.data.studio;
+  assert.equal(restored.layerA.layingMode, 'plain_carpet');
+  assert.equal(restored.layerA.plainCarpet?.stretchMode, 'direct_stretch');
+  assert.equal(restored.layerA.plainCarpet?.stretchFit, 'free');
+  assert.equal(restored.layerA.plainCarpet?.pileMode, 'rot180');
+  assert.equal(restored.layerA.plainCarpet?.flipPileVisual, true);
+  assert.equal(restored.layerA.plainCarpet?.disableExtractedLighting, true);
+  assert.equal(restored.layerA.plainCarpet?.yarnType, 'Polypropylene');
+  assert.equal(restored.areaRugLayout?.hallConfig.hallCustomized, true);
+  assert.equal(restored.areaRugLayout?.hallConfig.inheritedPiecePrice, 1100);
+  assert.equal(restored.areaRugLayoutB?.mode, 'multi');
+});
+
+test('FP13-10: Backup round-trips ProjectRecord plain carpet flags (isPlainCarpetMode, unifyPileDirection, room.isPlainCarpet)', () => {
+  const proj: ProjectRecord = {
+    id: 'p-plain-fp13',
+    name: 'مشروع موكيت سادة',
+    clientName: 'عميل سادة',
+    clientPhone: '',
+    status: 'مسودة',
+    notes: '',
+    config: {
+      rollWidthM: 4,
+      rollLengthM: 25,
+      allowAutoRotate: false,
+      patternRepeatM: 0,
+      cuttingAllowanceM: 0,
+      materialPricePerM2: 95,
+      underlayPricePerM2: 15,
+      installPricePerM2: 12,
+      transportCost: 200,
+      discountAmount: 0,
+      vatRatePct: 15,
+      flooringSystem: 'roll',
+      isPlainCarpetMode: true,
+      unifyPileDirection: true,
+    },
+    rooms: [
+      {
+        id: 'rm-plain',
+        name: 'الصالة الرئيسية',
+        shape: 'rect',
+        lengthM: 6,
+        widthM: 4,
+        cutLengthM: 0,
+        cutWidthM: 0,
+        isPlainCarpet: true,
+        status: 'قيد الانتظار',
+      },
+    ],
+    pieceStatuses: {},
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+
+  const ser = serializeAndValidateBackup(
+    buildBackupEnvelope({
+      projects: [proj],
+      activeProjectId: proj.id,
+      catalog: SEED_CATALOG,
+      customScenes: [],
+      schedules: [],
+      studio: createInitialStudioState(),
+    }),
+  );
+  assert.equal(ser.ok, true);
+  const parsed = parseAndValidateBackup(ser.json!);
+  assert.equal(parsed.ok, true);
+  const rp = parsed.envelope!.data.projects[0];
+  assert.equal(rp.config.isPlainCarpetMode, true);
+  assert.equal(rp.config.unifyPileDirection, true);
+  assert.equal(rp.rooms[0].isPlainCarpet, true);
+});
+
+test('FP13-11: Backup round-trips RollGallery plain carpet flags (isPlainCarpet, plainCarpetScale)', () => {
+  const gallery = createInitialRollGalleryState();
+  gallery.rolls[0] = {
+    ...gallery.rolls[0],
+    isPlainCarpet: true,
+    plainCarpetScale: 1.45,
+  };
+
+  const ser = serializeAndValidateBackup(
+    buildBackupEnvelope({
+      projects: [],
+      activeProjectId: null,
+      catalog: SEED_CATALOG,
+      customScenes: [],
+      schedules: [],
+      studio: createInitialStudioState(),
+      gallery,
+    }),
+  );
+  assert.equal(ser.ok, true);
+  const parsed = parseAndValidateBackup(ser.json!);
+  assert.equal(parsed.ok, true);
+  const restoredRoll = parsed.envelope!.data.gallery?.rolls[0];
+  assert.equal(restoredRoll?.isPlainCarpet, true);
+  assert.equal(restoredRoll?.plainCarpetScale, 1.45);
+});
+
+test('FP13-12: Legacy v2 backup without FP13 fields validates cleanly (full backward compatibility)', () => {
+  const studio = createInitialStudioState();
+  const legacyJson = JSON.stringify(
+    buildBackupEnvelope({
+      projects: [],
+      activeProjectId: null,
+      catalog: SEED_CATALOG,
+      customScenes: [],
+      schedules: [],
+      studio,
+    }),
+  );
+  const parsed = parseAndValidateBackup(legacyJson);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.envelope?.data.studio.layerA.plainCarpet, undefined);
+  assert.equal(parsed.envelope?.data.studio.areaRugLayoutB, undefined);
+});
+
+test('FP13-13: Backup validator rejects invalid plainCarpet enum values and out-of-range numeric fields', async () => {
+  const { createDefaultPlainCarpetConfig } = await import('../src/engines/visualization/plainCarpetRenderer');
+  const studio = createInitialStudioState();
+  const basePlain = createDefaultPlainCarpetConfig();
+
+  const badMode = {
+    ...studio,
+    layerA: {
+      ...studio.layerA,
+      layingMode: 'plain_carpet' as const,
+      plainCarpet: { ...basePlain, stretchMode: 'warp_magic' as unknown as 'texture_preserving' },
+    },
+  };
+  assert.equal(validateStudioState(badMode), null);
+
+  const badBrightness = {
+    ...studio,
+    layerA: {
+      ...studio.layerA,
+      layingMode: 'plain_carpet' as const,
+      plainCarpet: { ...basePlain, brightness: 99 },
+    },
+  };
+  assert.equal(validateStudioState(badBrightness), null);
+
+  const badGallery = createInitialRollGalleryState();
+  badGallery.rolls[0] = { ...badGallery.rolls[0], plainCarpetScale: 10 };
+  const badSer = serializeAndValidateBackup(
+    buildBackupEnvelope({
+      projects: [],
+      activeProjectId: null,
+      catalog: SEED_CATALOG,
+      customScenes: [],
+      schedules: [],
+      studio,
+      gallery: badGallery,
+    }),
+  );
+  assert.equal(badSer.ok, false);
+});
+
+
 

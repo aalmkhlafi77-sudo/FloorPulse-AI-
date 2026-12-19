@@ -21,6 +21,7 @@ import {
   RoomFloorMeterSpec,
 } from './rugGeometry';
 import { resolveEffectiveAreaRugLayout } from './rugPlacement';
+import { resolveEffectiveStudioLayer, resolveEffectiveStudioSide } from '../studio/studioSide';
 
 export interface AreaRugRenderResources {
   textureA: HTMLImageElement | null;
@@ -334,31 +335,11 @@ export function drawAreaRugPerspectiveLayer(
 ): void {
   if (layer.layingMode === 'blank' || state.floorPoly.length < 3) return;
 
-  const baseLayout = resolveEffectiveAreaRugLayout(state);
-  let rugsToDraw: StudioAreaRugItem[];
-  if (side === 'B') {
-    const primary = baseLayout.rugs[0];
-    rugsToDraw = primary
-      ? [
-          {
-            ...primary,
-            id: 'rug-side-b',
-            textureUrl: layer.textureUrl,
-            catalogItemId: layer.catalogItemId,
-            name: layer.name,
-            lengthM: layer.rugLengthM ?? primary.lengthM,
-            widthM: layer.rugWidthM ?? primary.widthM,
-            shape: layer.rugShape ?? primary.shape,
-            visible: true,
-          },
-        ]
-      : [];
-  } else {
-    const sorted = [...baseLayout.rugs]
-      .filter((r) => r.visible !== false)
-      .sort((a, b) => a.zIndex - b.zIndex);
-    rugsToDraw = baseLayout.mode === 'single' ? sorted.slice(0, 1) : sorted;
-  }
+  const baseLayout = resolveEffectiveAreaRugLayout(state, side);
+  const sorted = [...baseLayout.rugs]
+    .filter((r) => r.visible !== false)
+    .sort((a, b) => a.zIndex - b.zIndex);
+  const rugsToDraw = baseLayout.mode === 'single' ? sorted.slice(0, 1) : sorted;
 
   if (rugsToDraw.length === 0) return;
 
@@ -541,12 +522,15 @@ export function drawAreaRugEditingOverlays(
   state: StudioState,
   layer: MaterialLayerConfig,
   options: AreaRugRenderOptions,
+  side?: 'A' | 'B',
 ): void {
+  const effectiveSide = resolveEffectiveStudioSide(state);
+  if (side && side !== effectiveSide) return;
   if (options.cleanExport || options.activeTool !== 'rug' || layer.layingMode !== 'center_rug') {
     return;
   }
 
-  const layout = resolveEffectiveAreaRugLayout(state);
+  const layout = resolveEffectiveAreaRugLayout(state, side ?? effectiveSide);
   if (layout.legacyRepeatMode) return;
 
   const visibleRugs = layout.rugs.filter((r) => r.visible !== false);
@@ -893,10 +877,8 @@ export function renderRugBlueprint2D(
   ctx.restore(); // remove floor clip so overflowing rugs highlight clearly in red outside wall
 
   // Draw each rug in exact real-world meter geometry
-  const activeLayer =
-    (state.compareMode === 'two_models' || state.compareMode === 'side_by_side') && state.activeSide === 'B'
-      ? state.layerB
-      : state.layerA;
+  const activeSide = resolveEffectiveStudioSide(state);
+  const activeLayer = resolveEffectiveStudioLayer(state);
 
   rugsToShow.forEach((rug, idx) => {
     const bounds = checkRugInsideFloorAndClear(rug, spec, layout.hallConfig.exclusionZones);
@@ -923,7 +905,7 @@ export function renderRugBlueprint2D(
 
     ctx.save();
     ctx.clip();
-    const img = resolveRugImageElement(rug, state.activeSide, activeLayer, resources);
+    const img = resolveRugImageElement(rug, activeSide, activeLayer, resources);
     if (img && (img.naturalWidth || img.width) > 0) {
       ctx.globalAlpha = isPrint ? 0.72 : 0.85;
       ctx.drawImage(img, -pw / 2, -ph / 2, pw, ph);

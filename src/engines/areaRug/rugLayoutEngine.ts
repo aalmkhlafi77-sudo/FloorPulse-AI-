@@ -47,17 +47,20 @@ function buildPrimaryDesignBase(
   hallConfig: AreaRugHallConfig,
 ) {
   return {
-    catalogItemId: primaryLayer.catalogItemId,
-    textureUrl: primaryLayer.textureUrl,
-    name: primaryLayer.name || 'سجادة القاعة',
+    catalogItemId:
+      hallConfig.inheritedCatalogItemId !== undefined
+        ? hallConfig.inheritedCatalogItemId
+        : primaryLayer.catalogItemId,
+    textureUrl: hallConfig.inheritedTextureUrl || primaryLayer.textureUrl,
+    name: hallConfig.inheritedName || primaryLayer.name || 'سجادة القاعة',
     rugLengthM: hallConfig.rugLengthM,
     rugWidthM: hallConfig.rugWidthM,
     rugShape: hallConfig.rugShape,
-    rugAspectLocked: true,
-    rugPricingMode: primaryLayer.rugPricingMode,
-    rugPiecePrice: primaryLayer.rugPiecePrice,
+    rugAspectLocked: hallConfig.inheritedAspectLocked ?? true,
+    rugPricingMode: hallConfig.inheritedPricingMode ?? primaryLayer.rugPricingMode,
+    rugPiecePrice: hallConfig.inheritedPiecePrice ?? primaryLayer.rugPiecePrice,
     rotationDeg: hallConfig.orientationDeg,
-    shadowStrength: primaryLayer.shadowStrength,
+    shadowStrength: hallConfig.inheritedShadowIntensity ?? primaryLayer.shadowStrength,
   };
 }
 
@@ -170,6 +173,13 @@ export function generateHallRugLayout(
   const generated: StudioAreaRugItem[] = [];
   let rejected = 0;
 
+  const primaryName = hallConfig.inheritedName || primaryLayer.name || 'سجادة';
+  const primaryCatalogId =
+    hallConfig.inheritedCatalogItemId !== undefined
+      ? hallConfig.inheritedCatalogItemId
+      : primaryLayer.catalogItemId;
+  const primaryTextureUrl = hallConfig.inheritedTextureUrl || primaryLayer.textureUrl;
+
   yCenters.forEach((cyM, rIdx) => {
     xCenters.forEach((cxM, cIdx) => {
       const useAlt = hasAlt && (rIdx + cIdx) % 2 === 1;
@@ -177,9 +187,9 @@ export function generateHallRugLayout(
         id: `hall-r${rIdx + 1}-c${cIdx + 1}`,
         name: useAlt
           ? `${hallConfig.altName || 'تصميم بديل'} #${generated.length + 1}`
-          : `${primaryLayer.name || 'سجادة'} #${generated.length + 1}`,
-        catalogItemId: useAlt ? (hallConfig.altCatalogItemId ?? null) : primaryLayer.catalogItemId,
-        textureUrl: useAlt && hallConfig.altTextureUrl ? hallConfig.altTextureUrl : primaryLayer.textureUrl,
+          : `${primaryName} #${generated.length + 1}`,
+        catalogItemId: useAlt ? (hallConfig.altCatalogItemId ?? null) : primaryCatalogId,
+        textureUrl: useAlt && hallConfig.altTextureUrl ? hallConfig.altTextureUrl : primaryTextureUrl,
         shape: hallConfig.rugShape,
         widthM: baseW,
         lengthM: baseL,
@@ -188,6 +198,34 @@ export function generateHallRugLayout(
         centerYNorm: cyM / L,
         zIndex: generated.length + 1,
         designGroup: useAlt ? 'B' : 'A',
+        ...(!useAlt && hallConfig.inheritedSku ? { sku: hallConfig.inheritedSku } : {}),
+        ...(!useAlt && hallConfig.inheritedNaturalWidthPx ? { naturalWidthPx: hallConfig.inheritedNaturalWidthPx } : {}),
+        ...(!useAlt && hallConfig.inheritedNaturalHeightPx ? { naturalHeightPx: hallConfig.inheritedNaturalHeightPx } : {}),
+        ...(!useAlt && hallConfig.inheritedRectifyQuad
+          ? {
+              rectifyQuad: [
+                { ...hallConfig.inheritedRectifyQuad[0] },
+                { ...hallConfig.inheritedRectifyQuad[1] },
+                { ...hallConfig.inheritedRectifyQuad[2] },
+                { ...hallConfig.inheritedRectifyQuad[3] },
+              ] as [
+                typeof hallConfig.inheritedRectifyQuad[0],
+                typeof hallConfig.inheritedRectifyQuad[1],
+                typeof hallConfig.inheritedRectifyQuad[2],
+                typeof hallConfig.inheritedRectifyQuad[3],
+              ],
+            }
+          : {}),
+        ...(!useAlt && hallConfig.inheritedCropMargins ? { cropMargins: { ...hallConfig.inheritedCropMargins } } : {}),
+        ...(!useAlt && hallConfig.inheritedPricePerM2 !== undefined ? { pricePerM2: hallConfig.inheritedPricePerM2 } : {}),
+        ...(!useAlt && hallConfig.inheritedFinishingType ? { finishingType: hallConfig.inheritedFinishingType } : {}),
+        ...(hallConfig.inheritedThicknessMm !== undefined ? { thicknessMm: hallConfig.inheritedThicknessMm } : {}),
+        ...(hallConfig.inheritedShadowIntensity !== undefined ? { shadowIntensity: hallConfig.inheritedShadowIntensity } : {}),
+        ...(hallConfig.inheritedShadowSoftness !== undefined ? { shadowSoftness: hallConfig.inheritedShadowSoftness } : {}),
+        ...(hallConfig.inheritedPileSheen !== undefined ? { pileSheen: hallConfig.inheritedPileSheen } : {}),
+        ...(hallConfig.inheritedFringeEnabled !== undefined ? { fringeEnabled: hallConfig.inheritedFringeEnabled } : {}),
+        ...(hallConfig.inheritedNeutralColorPreview !== undefined ? { neutralColorPreview: hallConfig.inheritedNeutralColorPreview } : {}),
+        ...(hallConfig.inheritedBlendWithRoomLighting !== undefined ? { blendWithRoomLighting: hallConfig.inheritedBlendWithRoomLighting } : {}),
       });
 
       const check = checkRugInsideFloorAndClear(

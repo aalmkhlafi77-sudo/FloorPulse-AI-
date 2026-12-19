@@ -25,6 +25,7 @@ import { createInitialRollGalleryState } from '../engines/gallery/rollGalleryMat
 import { cleanGeom } from '../engines/cutting/cuttingEngine';
 import { computeCoverageUnionStats } from '../engines/areaRug/rugGeometry';
 import { resolveEffectiveAreaRugLayout } from '../engines/areaRug/rugPlacement';
+import { resolveEffectiveStudioLayer } from '../engines/studio/studioSide';
 import {
   idbGet,
   idbSet,
@@ -399,29 +400,37 @@ export function useFloorPulseStore() {
 
   const sendStudioRoomToCalculator = useCallback(
     async (roomName: string, previewDataUrl?: string | null) => {
-      const activeLayer =
-        studio.compareMode === 'two_models' || studio.compareMode === 'side_by_side'
-          ? (studio.activeSide === 'B' ? studio.layerB : studio.layerA)
-          : studio.layerA;
+      const activeLayer = resolveEffectiveStudioLayer(studio);
 
       const matchedCat = catalog.find((c) => c.id === activeLayer.catalogItemId);
+      const isPlainCarpetStudio =
+        activeLayer.layingMode === 'plain_carpet' ||
+        matchedCat?.category === 'موكيت سادة' ||
+        Boolean(matchedCat?.isPlainCarpet);
+
       const inferredSystem =
-        matchedCat?.flooringSystem ??
-        (activeLayer.layingMode === 'mosque_rows'
-          ? 'mosque'
-          : activeLayer.layingMode === 'tiles_grid'
-            ? 'tiles'
-            : activeLayer.layingMode === 'center_rug'
-              ? 'area_rug'
-              : 'roll');
+        isPlainCarpetStudio
+          ? 'roll'
+          : matchedCat?.flooringSystem ??
+            (activeLayer.layingMode === 'mosque_rows'
+              ? 'mosque'
+              : activeLayer.layingMode === 'tiles_grid'
+                ? 'tiles'
+                : activeLayer.layingMode === 'center_rug'
+                  ? 'area_rug'
+                  : 'roll');
 
       const baseCfg = activeProject?.config;
+      const isPlainDirectional =
+        isPlainCarpetStudio && activeLayer.plainCarpet?.pileMode !== 'free';
       const allowAutoRotateRoom =
-        inferredSystem === 'mosque'
+        inferredSystem === 'mosque' || isPlainDirectional
           ? false
           : matchedCat
             ? matchedCat.pileDirection === 'free'
-            : Boolean(baseCfg?.allowAutoRotate);
+            : isPlainCarpetStudio
+              ? false
+              : Boolean(baseCfg?.allowAutoRotate);
 
       let roomsToSend: RoomInput[] = [];
       let isAreaRugStudioTransfer = false;
@@ -519,16 +528,17 @@ export function useFloorPulseStore() {
           materialName: activeLayer.name,
           layingMode: activeLayer.layingMode,
           flooringSystem: inferredSystem,
+          ...(isPlainCarpetStudio ? { isPlainCarpet: true } : {}),
           tilePattern: activeLayer.tilePattern,
           rugShape: activeLayer.rugShape,
           mosqueRowWidthM: activeLayer.mosqueRowWidthM,
           pileDirectionOverride:
-            inferredSystem === 'mosque'
+            inferredSystem === 'mosque' || isPlainDirectional
               ? 'directional'
               : matchedCat?.pileDirection,
           rollWidthM: matchedCat?.rollWidthM ?? baseCfg?.rollWidthM ?? 4,
           rollLengthM: matchedCat?.rollLengthM ?? baseCfg?.rollLengthM ?? 25,
-          patternRepeatM: matchedCat?.patternRepeatM ?? baseCfg?.patternRepeatM ?? 0,
+          patternRepeatM: isPlainCarpetStudio ? 0 : (matchedCat?.patternRepeatM ?? baseCfg?.patternRepeatM ?? 0),
           cuttingAllowanceM: baseCfg?.cuttingAllowanceM ?? 0,
           materialPricePerM2: matchedCat?.pricePerM2 ?? baseCfg?.materialPricePerM2 ?? 85,
           allowAutoRotate: allowAutoRotateRoom,
@@ -559,8 +569,11 @@ export function useFloorPulseStore() {
                 rollWidthM: matchedCat.rollWidthM,
                 rollLengthM: matchedCat.rollLengthM,
                 materialPricePerM2: matchedCat.pricePerM2,
-                patternRepeatM: matchedCat.patternRepeatM,
+                patternRepeatM: isPlainCarpetStudio ? 0 : matchedCat.patternRepeatM,
                 allowAutoRotate: allowAutoRotateRoom,
+                ...(isPlainCarpetStudio
+                  ? { isPlainCarpetMode: true, unifyPileDirection: isPlainDirectional }
+                  : {}),
                 ...(matchedCat.tileWidthCm ? { tileWidthCm: matchedCat.tileWidthCm } : {}),
                 ...(matchedCat.tileLengthCm ? { tileLengthCm: matchedCat.tileLengthCm } : {}),
                 ...(matchedCat.boxCoverageM2 ? { boxCoverageM2: matchedCat.boxCoverageM2 } : {}),
@@ -572,6 +585,13 @@ export function useFloorPulseStore() {
             : {
                 ...activeProject.config,
                 ...(isFirstRoom ? { flooringSystem: targetSystem } : {}),
+                ...(isPlainCarpetStudio
+                  ? {
+                      isPlainCarpetMode: true,
+                      patternRepeatM: 0,
+                      ...(isFirstRoom ? { allowAutoRotate: allowAutoRotateRoom, unifyPileDirection: isPlainDirectional } : {}),
+                    }
+                  : {}),
                 ...(isFirstRoom && activeLayer.mosqueRowWidthM ? { mosqueRowWidthM: activeLayer.mosqueRowWidthM } : {}),
                 ...(isFirstRoom && activeLayer.qiblaAngleDeg !== undefined ? { qiblaAngleDeg: activeLayer.qiblaAngleDeg } : {}),
               },
@@ -592,21 +612,26 @@ export function useFloorPulseStore() {
           id: uid('proj'),
           name: isAreaRugStudioTransfer
             ? `مشروع سجاد قطع — ${roomName.trim() || studio.customSceneName || 'الاستوديو'}`
-            : 'مشروع جديد من الاستوديو',
+            : isPlainCarpetStudio
+              ? `مشروع موكيت سادة — ${roomName.trim() || activeLayer.name || 'الاستوديو'}`
+              : 'مشروع جديد من الاستوديو',
           clientName: '',
           clientPhone: '',
           status: 'مسودة',
           notes: '',
           config: {
             flooringSystem: targetSystem,
+            ...(isPlainCarpetStudio
+              ? { isPlainCarpetMode: true, unifyPileDirection: isPlainDirectional }
+              : {}),
             rollWidthM: matchedCat?.rollWidthM ?? 4,
             rollLengthM: matchedCat?.rollLengthM ?? 25,
             allowAutoRotate: allowAutoRotateRoom,
-            patternRepeatM: matchedCat?.patternRepeatM ?? 0,
+            patternRepeatM: isPlainCarpetStudio ? 0 : (matchedCat?.patternRepeatM ?? 0),
             cuttingAllowanceM: 0,
             materialPricePerM2: matchedCat?.pricePerM2 ?? roomsToSend[0]?.materialPricePerM2 ?? 85,
-            underlayPricePerM2: isAreaRugStudioTransfer ? 0 : 15,
-            installPricePerM2: isAreaRugStudioTransfer ? 0 : 12,
+            underlayPricePerM2: isAreaRugStudioTransfer ? 0 : (matchedCat?.underlayPricePerM2 ?? 15),
+            installPricePerM2: isAreaRugStudioTransfer ? 0 : (matchedCat?.installPricePerM2 ?? 12),
             transportCost: 250,
             discountAmount: 0,
             vatRatePct: 15,

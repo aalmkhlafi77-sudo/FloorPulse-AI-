@@ -7,6 +7,7 @@ import {
   StudioState,
 } from '../../types';
 import { uid } from '../../utils/format';
+import { resolveEffectiveStudioSide } from '../studio/studioSide';
 
 export interface StandardRugPreset {
   id: string;
@@ -125,30 +126,88 @@ export function createInitialAreaRugLayout(
 }
 
 /**
- * Resolves the active AreaRugLayoutState for a StudioState, synthesizing a clean default
- * synced with the active layer when none is stored yet (without auto-mutating state).
+ * Resolves the active AreaRugLayoutState for a StudioState on side A or B,
+ * synthesizing a clean default synced with the active layer when none is stored yet.
  */
 export function resolveEffectiveAreaRugLayout(
-  studio: Pick<StudioState, 'areaRugLayout' | 'layerA' | 'layerB' | 'activeSide' | 'compareMode'>,
+  studio: Pick<StudioState, 'areaRugLayout' | 'areaRugLayoutB' | 'layerA' | 'layerB' | 'activeSide' | 'compareMode'>,
+  explicitSide?: 'A' | 'B',
 ): AreaRugLayoutState {
-  const activeLayer =
-    (studio.compareMode === 'two_models' || studio.compareMode === 'side_by_side') && studio.activeSide === 'B'
-      ? studio.layerB
-      : studio.layerA;
+  const effectiveSide = explicitSide ?? resolveEffectiveStudioSide(studio);
+  const activeLayer = effectiveSide === 'B' ? studio.layerB : studio.layerA;
+  const storedLayout = effectiveSide === 'B' ? studio.areaRugLayoutB : studio.areaRugLayout;
 
-  if (!studio.areaRugLayout) {
+  if (!storedLayout) {
     return createInitialAreaRugLayout(activeLayer);
   }
-  const layout = studio.areaRugLayout;
-  if (layout.rugs.length === 0 && layout.mode === 'single') {
-    const fallback = createDefaultAreaRugItem(activeLayer, { id: 'rug-primary-1' });
+  if (storedLayout.rugs.length === 0 && storedLayout.mode === 'single') {
+    const fallback = createDefaultAreaRugItem(activeLayer, { id: effectiveSide === 'B' ? 'rug-b-1' : 'rug-primary-1' });
     return {
-      ...layout,
+      ...storedLayout,
       selectedRugId: fallback.id,
       rugs: [fallback],
     };
   }
-  return layout;
+  return storedLayout;
+}
+
+/**
+ * Inherits selected single/multi rug dimensions and/or full visual & pricing properties
+ * into a Hall layout config while preserving any user-customized gaps/margins/aisles/zones.
+ */
+export function inheritRugIntoHallConfig(
+  hallConfig: AreaRugHallConfig,
+  sourceRug: StudioAreaRugItem,
+  options: { includeDimensions: boolean; includeDesign: boolean },
+): AreaRugHallConfig {
+  const next: AreaRugHallConfig = { ...hallConfig };
+
+  if (options.includeDimensions) {
+    const isSymmetric = sourceRug.shape === 'round' || sourceRug.shape === 'square';
+    const normRot = ((sourceRug.rotationDeg % 180) + 180) % 180;
+    const orientationDeg: 0 | 90 = Math.abs(normRot - 90) < 30 ? 90 : 0;
+
+    next.rugLengthM = Number(Math.max(0.2, sourceRug.lengthM).toFixed(2));
+    next.rugWidthM = isSymmetric
+      ? next.rugLengthM
+      : Number(Math.max(0.2, sourceRug.widthM).toFixed(2));
+    next.rugShape = sourceRug.shape;
+    next.orientationDeg = orientationDeg;
+    next.inheritedAspectLocked = sourceRug.aspectLocked;
+    next.inheritedFromRugId = sourceRug.id;
+  }
+
+  if (options.includeDesign) {
+    next.inheritedFromRugId = sourceRug.id;
+    next.inheritedCatalogItemId = sourceRug.catalogItemId;
+    next.inheritedTextureUrl = sourceRug.textureUrl;
+    next.inheritedName = sourceRug.name;
+    next.inheritedSku = sourceRug.sku;
+    next.inheritedNaturalWidthPx = sourceRug.naturalWidthPx;
+    next.inheritedNaturalHeightPx = sourceRug.naturalHeightPx;
+    next.inheritedRectifyQuad = sourceRug.rectifyQuad
+      ? [
+          { ...sourceRug.rectifyQuad[0] },
+          { ...sourceRug.rectifyQuad[1] },
+          { ...sourceRug.rectifyQuad[2] },
+          { ...sourceRug.rectifyQuad[3] },
+        ]
+      : undefined;
+    next.inheritedCropMargins = sourceRug.cropMargins ? { ...sourceRug.cropMargins } : undefined;
+    next.inheritedPricingMode = sourceRug.pricingMode;
+    next.inheritedPricePerM2 = sourceRug.pricePerM2;
+    next.inheritedPiecePrice = sourceRug.piecePrice;
+    next.inheritedFinishingType = sourceRug.finishingType;
+    next.inheritedThicknessMm = sourceRug.thicknessMm;
+    next.inheritedShadowIntensity = sourceRug.shadowIntensity;
+    next.inheritedShadowSoftness = sourceRug.shadowSoftness;
+    next.inheritedPileSheen = sourceRug.pileSheen;
+    next.inheritedFringeEnabled = sourceRug.fringeEnabled;
+    next.inheritedNeutralColorPreview = sourceRug.neutralColorPreview;
+    next.inheritedBlendWithRoomLighting = sourceRug.blendWithRoomLighting;
+  }
+
+  return next;
 }
 
 /** Centers a rug cleanly in the middle of the room. */

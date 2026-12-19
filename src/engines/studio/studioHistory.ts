@@ -1,6 +1,35 @@
-import { AreaRugLayoutState, StudioHistorySnapshot, StudioState } from '../../types';
+import { AreaRugLayoutState, MaterialLayerConfig, StudioHistorySnapshot, StudioState } from '../../types';
 
 export const MAX_STUDIO_HISTORY = 35;
+
+function cloneLayer(layer: MaterialLayerConfig): MaterialLayerConfig {
+  return {
+    ...layer,
+    ...(layer.plainCarpet
+      ? {
+          plainCarpet: {
+            ...layer.plainCarpet,
+            cropMargins: { ...layer.plainCarpet.cropMargins },
+            ...(layer.plainCarpet.rectifyQuad
+              ? {
+                  rectifyQuad: [
+                    { ...layer.plainCarpet.rectifyQuad[0] },
+                    { ...layer.plainCarpet.rectifyQuad[1] },
+                    { ...layer.plainCarpet.rectifyQuad[2] },
+                    { ...layer.plainCarpet.rectifyQuad[3] },
+                  ] as [
+                    typeof layer.plainCarpet.rectifyQuad[0],
+                    typeof layer.plainCarpet.rectifyQuad[1],
+                    typeof layer.plainCarpet.rectifyQuad[2],
+                    typeof layer.plainCarpet.rectifyQuad[3],
+                  ],
+                }
+              : {}),
+          },
+        }
+      : {}),
+  };
+}
 
 function cloneAreaRugLayout(layout?: AreaRugLayoutState): AreaRugLayoutState | undefined {
   if (!layout) return undefined;
@@ -37,6 +66,24 @@ function cloneAreaRugLayout(layout?: AreaRugLayoutState): AreaRugLayoutState | u
     })),
     hallConfig: {
       ...layout.hallConfig,
+      ...(layout.hallConfig.inheritedCropMargins
+        ? { inheritedCropMargins: { ...layout.hallConfig.inheritedCropMargins } }
+        : {}),
+      ...(layout.hallConfig.inheritedRectifyQuad
+        ? {
+            inheritedRectifyQuad: [
+              { ...layout.hallConfig.inheritedRectifyQuad[0] },
+              { ...layout.hallConfig.inheritedRectifyQuad[1] },
+              { ...layout.hallConfig.inheritedRectifyQuad[2] },
+              { ...layout.hallConfig.inheritedRectifyQuad[3] },
+            ] as [
+              typeof layout.hallConfig.inheritedRectifyQuad[0],
+              typeof layout.hallConfig.inheritedRectifyQuad[1],
+              typeof layout.hallConfig.inheritedRectifyQuad[2],
+              typeof layout.hallConfig.inheritedRectifyQuad[3],
+            ],
+          }
+        : {}),
       exclusionZones: layout.hallConfig.exclusionZones.map((z) => ({ ...z })),
     },
   };
@@ -44,10 +91,11 @@ function cloneAreaRugLayout(layout?: AreaRugLayoutState): AreaRugLayoutState | u
 
 /**
  * Captures a complete, self-contained Studio undo/redo snapshot including
- * room dimensions, shape, comparison mode, geometry, material layers, areaRugLayout, and props.
+ * room dimensions, shape, comparison mode, geometry, material layers, areaRugLayout, areaRugLayoutB, and props.
  */
 export function cloneStudioSnapshot(s: StudioState): StudioHistorySnapshot {
   const clonedLayout = cloneAreaRugLayout(s.areaRugLayout);
+  const clonedLayoutB = cloneAreaRugLayout(s.areaRugLayoutB);
   return {
     sceneId: s.sceneId,
     ...(s.customSceneName !== undefined ? { customSceneName: s.customSceneName } : {}),
@@ -66,15 +114,17 @@ export function cloneStudioSnapshot(s: StudioState): StudioHistorySnapshot {
     maskUrl: s.maskUrl,
     compareMode: s.compareMode,
     activeSide: s.activeSide,
-    layerA: { ...s.layerA },
-    layerB: { ...s.layerB },
+    layerA: cloneLayer(s.layerA),
+    layerB: cloneLayer(s.layerB),
     ...(clonedLayout ? { areaRugLayout: clonedLayout } : {}),
+    ...(clonedLayoutB ? { areaRugLayoutB: clonedLayoutB } : {}),
     props: s.props.map((p) => ({ ...p })),
   };
 }
 
 export function applyStudioSnapshot(prev: StudioState, snap: StudioHistorySnapshot): StudioState {
   const restoredLayout = cloneAreaRugLayout(snap.areaRugLayout);
+  const restoredLayoutB = cloneAreaRugLayout(snap.areaRugLayoutB);
   const next: StudioState = {
     ...prev,
     sceneId: snap.sceneId,
@@ -93,8 +143,8 @@ export function applyStudioSnapshot(prev: StudioState, snap: StudioHistorySnapsh
     maskUrl: snap.maskUrl,
     compareMode: snap.compareMode,
     activeSide: snap.activeSide,
-    layerA: { ...snap.layerA },
-    layerB: { ...snap.layerB },
+    layerA: cloneLayer(snap.layerA),
+    layerB: cloneLayer(snap.layerB),
     props: snap.props.map((p) => ({ ...p })),
     selectedPropId:
       prev.selectedPropId && snap.props.some((p) => p.id === prev.selectedPropId)
@@ -107,6 +157,12 @@ export function applyStudioSnapshot(prev: StudioState, snap: StudioHistorySnapsh
     next.areaRugLayout = restoredLayout;
   } else {
     delete next.areaRugLayout;
+  }
+
+  if (restoredLayoutB) {
+    next.areaRugLayoutB = restoredLayoutB;
+  } else {
+    delete next.areaRugLayoutB;
   }
 
   if (snap.customSceneName !== undefined) {

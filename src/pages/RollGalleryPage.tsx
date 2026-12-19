@@ -31,6 +31,7 @@ import {
   computeRollUvMetrics,
   computeShowroomFloorUvRepeat,
   createRollGalleryItem,
+  isRollPlainCarpet,
   normalizeCropRect,
   reorderGalleryRolls,
 } from '../engines/gallery/rollGalleryMath';
@@ -171,6 +172,10 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
     () => (selectedRoll ? computeRollUvMetrics(selectedRoll) : null),
     [selectedRoll],
   );
+  const selectedRollIsPlain = useMemo(
+    () => (selectedRoll ? isRollPlainCarpet(selectedRoll, catalog) : false),
+    [selectedRoll, catalog],
+  );
 
   const updateSelectedRoll = (updater: (roll: RollGalleryItem) => RollGalleryItem) => {
     if (!selectedRoll) return;
@@ -190,6 +195,8 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
       naturalHeight?: number;
       documentedRepeatM?: number;
       heightM?: number;
+      isPlainCarpet?: boolean;
+      plainCarpetScale?: number;
     },
   ) => {
     let natW = source.naturalWidth;
@@ -326,6 +333,7 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
     if (!item) return;
     const url = item.textureUrl || item.imageUrl;
     const dims = await probeImageDimensions(url);
+    const isPlain = item.category === 'موكيت سادة' || Boolean(item.isPlainCarpet);
 
     if (catalogPickerMode === 'replace' && selectedRoll) {
       updateGallery((prev) => ({
@@ -338,7 +346,8 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
                 catalogItemId: item.id,
                 naturalWidth: dims?.width,
                 naturalHeight: dims?.height,
-                documentedRepeatM: item.patternRepeatM > 0 ? item.patternRepeatM : undefined,
+                documentedRepeatM: isPlain ? undefined : item.patternRepeatM > 0 ? item.patternRepeatM : undefined,
+                isPlainCarpet: isPlain,
               })
             : r,
         ),
@@ -356,6 +365,7 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
     const base = createRollGalleryItem(gallery.rolls.length, {
       id: uid('roll'),
       heightM: item.rollWidthM > 0 ? Math.max(1, Math.min(8, item.rollWidthM)) : 4,
+      isPlainCarpet: isPlain,
     });
     const newRoll = applyMaterialSourceToRoll(base, {
       name: item.name,
@@ -363,8 +373,9 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
       catalogItemId: item.id,
       naturalWidth: dims?.width,
       naturalHeight: dims?.height,
-      documentedRepeatM: item.patternRepeatM > 0 ? item.patternRepeatM : undefined,
+      documentedRepeatM: isPlain ? undefined : item.patternRepeatM > 0 ? item.patternRepeatM : undefined,
       heightM: item.rollWidthM > 0 ? Math.max(1, Math.min(8, item.rollWidthM)) : 4,
+      isPlainCarpet: isPlain,
     });
 
     updateGallery((prev) => ({
@@ -572,6 +583,7 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
                   <RollGalleryCanvas3D
                     ref={canvasRef}
                     gallery={gallery}
+                    catalog={catalog}
                     viewPreset={viewPreset}
                     onSelectRoll={(id) => updateGallery((prev) => ({ ...prev, selectedRollId: id }))}
                   />
@@ -582,6 +594,7 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
             <RollGalleryCanvas3D
               ref={canvasRef}
               gallery={gallery}
+              catalog={catalog}
               viewPreset={viewPreset}
               onSelectRoll={(id) => updateGallery((prev) => ({ ...prev, selectedRollId: id }))}
             />
@@ -875,22 +888,28 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
                     data-testid="gallery-carpet-floor-readout"
                     className="rounded-lg border border-[var(--fp-gold)]/30 bg-amber-500/10 px-2 py-1 text-[10px] text-[var(--fp-gold)]"
                   >
-                    {(() => {
-                      const floorUv = computeShowroomFloorUvRepeat(selectedRoll, 52, 38);
-                      return (
-                        <span>
-                          مفروش تلقائياً بـ «{selectedRoll.name}» · تكرار{' '}
-                          <span className="font-num" dir="ltr">
-                            {formatNum(floorUv.repeatX, 1)}×{formatNum(floorUv.repeatY, 1)}
-                          </span>{' '}
-                          (وحدة{' '}
-                          <span className="font-num" dir="ltr">
-                            {formatNum(selectedUv.repeatWidthCmDisplay)}×{formatNum(selectedUv.repeatLengthCmDisplay)} cm
+                    {selectedRollIsPlain ? (
+                      <span>
+                        مفروش تلقائياً بموكيت سادة متصل «{selectedRoll.name}» بدون تكرار نقشة على كامل أرضية المعرض
+                      </span>
+                    ) : (
+                      (() => {
+                        const floorUv = computeShowroomFloorUvRepeat(selectedRoll, 52, 38);
+                        return (
+                          <span>
+                            مفروش تلقائياً بـ «{selectedRoll.name}» · تكرار{' '}
+                            <span className="font-num" dir="ltr">
+                              {formatNum(floorUv.repeatX, 1)}×{formatNum(floorUv.repeatY, 1)}
+                            </span>{' '}
+                            (وحدة{' '}
+                            <span className="font-num" dir="ltr">
+                              {formatNum(selectedUv.repeatWidthCmDisplay)}×{formatNum(selectedUv.repeatLengthCmDisplay)} cm
+                            </span>
+                            )
                           </span>
-                          )
-                        </span>
-                      );
-                    })()}
+                        );
+                      })()
+                    )}
                   </div>
                 )}
               </div>
@@ -957,9 +976,26 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
                   className="flex items-center gap-1 rounded-md border border-[var(--fp-gold)]/55 bg-amber-500/10 px-2 py-1 text-[11px] font-bold text-[var(--fp-gold)] hover:bg-amber-500/20"
                 >
                   <Grid3X3 className="h-3 w-3" />
-                  <span>معاينة 3×3 / قص</span>
+                  <span>{selectedRollIsPlain ? 'قص / تهذيب' : 'معاينة 3×3 / قص'}</span>
                 </button>
               </div>
+
+              <label className="flex items-center justify-between rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] cursor-pointer">
+                <span className="font-bold text-emerald-300">نمط موكيت سادة (تغليف متصل بدون تكرار)</span>
+                <input
+                  type="checkbox"
+                  data-testid="gallery-plain-carpet-toggle"
+                  checked={selectedRollIsPlain}
+                  onChange={(e) =>
+                    updateSelectedRoll((r) => ({
+                      ...r,
+                      isPlainCarpet: e.target.checked,
+                      plainCarpetScale: r.plainCarpetScale ?? 1,
+                    }))
+                  }
+                  className="accent-[#10B981]"
+                />
+              </label>
 
               <label className="block space-y-1">
                 <span className="text-[11px] text-[var(--fp-muted)]">اسم الخامة على الرول</span>
@@ -1014,6 +1050,7 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
                           name: des.name,
                           imageUrl: des.imageUrl,
                           catalogItemId: null,
+                          isPlainCarpet: false,
                         })
                       }
                       title={des.name}
@@ -1071,117 +1108,151 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
                 </label>
               </div>
 
-              {/* Linked Scale Mode: repeat_cm vs repeat_count */}
-              <div className="space-y-2 rounded-xl border border-[var(--fp-border)] bg-[var(--fp-surface)] p-2.5">
-                <div className="grid grid-cols-2 gap-1">
-                  <button
-                    type="button"
-                    data-testid="gallery-mode-count"
-                    onClick={() =>
-                      updateSelectedRoll((r) => applyRollRepeatUpdate(r, { scaleMode: 'repeat_count' }))
-                    }
-                    className={`rounded-md py-1 text-[11px] font-bold ${
-                      selectedRoll.scaleMode === 'repeat_count'
-                        ? 'bg-[#0E7490] text-white'
-                        : 'text-[var(--fp-muted)] hover:text-[var(--fp-text)]'
-                    }`}
-                  >
-                    بعدد التكرارات
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="gallery-mode-cm"
-                    onClick={() =>
-                      updateSelectedRoll((r) => applyRollRepeatUpdate(r, { scaleMode: 'repeat_cm' }))
-                    }
-                    className={`rounded-md py-1 text-[11px] font-bold ${
-                      selectedRoll.scaleMode === 'repeat_cm'
-                        ? 'bg-[#0E7490] text-white'
-                        : 'text-[var(--fp-muted)] hover:text-[var(--fp-text)]'
-                    }`}
-                  >
-                    بالمقاس الفعلي (cm)
-                  </button>
-                </div>
-
-                {selectedRoll.scaleMode === 'repeat_count' ? (
+              {/* Linked Scale Mode: repeat_cm vs repeat_count (Hidden for Seamless Plain Carpet) */}
+              {selectedRollIsPlain ? (
+                <div
+                  data-testid="gallery-plain-carpet-controls"
+                  className="space-y-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-2.5"
+                >
+                  <div className="text-[11px] font-bold text-emerald-300">
+                    تغليف متصل بدون تكرار نقشة (Seamless Continuous Plain Surface)
+                  </div>
                   <label className="block space-y-1">
                     <div className="flex justify-between text-[11px]">
-                      <span className="text-[var(--fp-muted)]">عدد التكرارات على ارتفاع الرول</span>
+                      <span className="text-[var(--fp-muted)]">مقياس نعومة نسيج السادة</span>
                       <span className="font-num text-[var(--fp-gold)]">
-                        {formatNum(selectedUv.verticalRepeats)} تكرار
+                        {formatNum(selectedRoll.plainCarpetScale ?? 1, 2)}×
                       </span>
                     </div>
-                    <EnglishNumberInput
-                      data-testid="gallery-repeat-count-input"
-                      value={selectedRoll.repeatCountVertical}
-                      onValueChange={(raw) => {
-                        const v = Number(raw);
-                        if (raw !== '' && Number.isFinite(v) && v >= 0.25) {
-                          updateSelectedRoll((r) =>
-                            applyRollRepeatUpdate(r, { repeatCountVertical: v }),
-                          );
-                        }
-                      }}
-                      className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-1.5 text-xs font-num"
+                    <input
+                      type="range"
+                      data-testid="gallery-plain-scale-input"
+                      min="0.4"
+                      max="2.2"
+                      step="0.05"
+                      value={selectedRoll.plainCarpetScale ?? 1}
+                      onChange={(e) =>
+                        updateSelectedRoll((r) => ({
+                          ...r,
+                          plainCarpetScale: Number(e.target.value),
+                        }))
+                      }
+                      className="w-full accent-[#10B981]"
                     />
                   </label>
-                ) : (
-                  <div className="grid grid-cols-2 gap-2">
-                    <label className="space-y-1">
-                      <span className="text-[10px] text-[var(--fp-muted)]">عرض الوحدة الأساسي (cm)</span>
-                      <EnglishNumberInput
-                        data-testid="gallery-repeat-width-input"
-                        value={selectedRoll.repeatWidthCm}
-                        onValueChange={(raw) => {
-                          const v = Number(raw);
-                          if (raw !== '' && Number.isFinite(v) && v >= 10) {
-                            updateSelectedRoll((r) =>
-                              applyRollRepeatUpdate(r, { repeatWidthCm: v }),
-                            );
-                          }
-                        }}
-                        className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2 py-1 text-xs font-num"
-                      />
-                    </label>
-                    <label className="space-y-1">
-                      <span className="text-[10px] text-[var(--fp-muted)]">طول الوحدة الأساسي (cm)</span>
-                      <EnglishNumberInput
-                        data-testid="gallery-repeat-length-input"
-                        value={selectedRoll.repeatLengthCm}
-                        onValueChange={(raw) => {
-                          const v = Number(raw);
-                          if (raw !== '' && Number.isFinite(v) && v >= 10) {
-                            updateSelectedRoll((r) =>
-                              applyRollRepeatUpdate(r, { repeatLengthCm: v }),
-                            );
-                          }
-                        }}
-                        className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2 py-1 text-xs font-num"
-                      />
-                    </label>
-                  </div>
-                )}
-
-                <div className="flex items-center justify-between text-[11px] text-[var(--fp-muted)]">
-                  <span data-testid="gallery-effective-unit-readout" className="font-num">
-                    الفعلي: {formatNum(selectedUv.repeatWidthCmDisplay)}×{formatNum(selectedUv.repeatLengthCmDisplay)} cm ({formatNum(selectedUv.verticalRepeats)} رأسياً)
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      updateSelectedRoll((r) =>
-                        applyRollRepeatUpdate(r, { aspectLocked: !r.aspectLocked }),
-                      )
-                    }
-                    className={`font-semibold ${
-                      selectedRoll.aspectLocked ? 'text-[var(--fp-gold)]' : 'text-[var(--fp-muted)]'
-                    }`}
-                  >
-                    {selectedRoll.aspectLocked ? 'تناسب مقفل' : 'حر'}
-                  </button>
                 </div>
-              </div>
+              ) : (
+                <div className="space-y-2 rounded-xl border border-[var(--fp-border)] bg-[var(--fp-surface)] p-2.5">
+                  <div className="grid grid-cols-2 gap-1">
+                    <button
+                      type="button"
+                      data-testid="gallery-mode-count"
+                      onClick={() =>
+                        updateSelectedRoll((r) => applyRollRepeatUpdate(r, { scaleMode: 'repeat_count' }))
+                      }
+                      className={`rounded-md py-1 text-[11px] font-bold ${
+                        selectedRoll.scaleMode === 'repeat_count'
+                          ? 'bg-[#0E7490] text-white'
+                          : 'text-[var(--fp-muted)] hover:text-[var(--fp-text)]'
+                      }`}
+                    >
+                      بعدد التكرارات
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="gallery-mode-cm"
+                      onClick={() =>
+                        updateSelectedRoll((r) => applyRollRepeatUpdate(r, { scaleMode: 'repeat_cm' }))
+                      }
+                      className={`rounded-md py-1 text-[11px] font-bold ${
+                        selectedRoll.scaleMode === 'repeat_cm'
+                          ? 'bg-[#0E7490] text-white'
+                          : 'text-[var(--fp-muted)] hover:text-[var(--fp-text)]'
+                      }`}
+                    >
+                      بالمقاس الفعلي (cm)
+                    </button>
+                  </div>
+
+                  {selectedRoll.scaleMode === 'repeat_count' ? (
+                    <label className="block space-y-1">
+                      <div className="flex justify-between text-[11px]">
+                        <span className="text-[var(--fp-muted)]">عدد التكرارات على ارتفاع الرول</span>
+                        <span className="font-num text-[var(--fp-gold)]">
+                          {formatNum(selectedUv.verticalRepeats)} تكرار
+                        </span>
+                      </div>
+                      <EnglishNumberInput
+                        data-testid="gallery-repeat-count-input"
+                        value={selectedRoll.repeatCountVertical}
+                        onValueChange={(raw) => {
+                          const v = Number(raw);
+                          if (raw !== '' && Number.isFinite(v) && v >= 0.25) {
+                            updateSelectedRoll((r) =>
+                              applyRollRepeatUpdate(r, { repeatCountVertical: v }),
+                            );
+                          }
+                        }}
+                        className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-1.5 text-xs font-num"
+                      />
+                    </label>
+                  ) : (
+                    <div className="grid grid-cols-2 gap-2">
+                      <label className="space-y-1">
+                        <span className="text-[10px] text-[var(--fp-muted)]">عرض الوحدة الأساسي (cm)</span>
+                        <EnglishNumberInput
+                          data-testid="gallery-repeat-width-input"
+                          value={selectedRoll.repeatWidthCm}
+                          onValueChange={(raw) => {
+                            const v = Number(raw);
+                            if (raw !== '' && Number.isFinite(v) && v >= 10) {
+                              updateSelectedRoll((r) =>
+                                applyRollRepeatUpdate(r, { repeatWidthCm: v }),
+                              );
+                            }
+                          }}
+                          className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2 py-1 text-xs font-num"
+                        />
+                      </label>
+                      <label className="space-y-1">
+                        <span className="text-[10px] text-[var(--fp-muted)]">طول الوحدة الأساسي (cm)</span>
+                        <EnglishNumberInput
+                          data-testid="gallery-repeat-length-input"
+                          value={selectedRoll.repeatLengthCm}
+                          onValueChange={(raw) => {
+                            const v = Number(raw);
+                            if (raw !== '' && Number.isFinite(v) && v >= 10) {
+                              updateSelectedRoll((r) =>
+                                applyRollRepeatUpdate(r, { repeatLengthCm: v }),
+                              );
+                            }
+                          }}
+                          className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2 py-1 text-xs font-num"
+                        />
+                      </label>
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-between text-[11px] text-[var(--fp-muted)]">
+                    <span data-testid="gallery-effective-unit-readout" className="font-num">
+                      الفعلي: {formatNum(selectedUv.repeatWidthCmDisplay)}×{formatNum(selectedUv.repeatLengthCmDisplay)} cm ({formatNum(selectedUv.verticalRepeats)} رأسياً)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateSelectedRoll((r) =>
+                          applyRollRepeatUpdate(r, { aspectLocked: !r.aspectLocked }),
+                        )
+                      }
+                      className={`font-semibold ${
+                        selectedRoll.aspectLocked ? 'text-[var(--fp-gold)]' : 'text-[var(--fp-muted)]'
+                      }`}
+                    >
+                      {selectedRoll.aspectLocked ? 'تناسب مقفل' : 'حر'}
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {/* Pattern Orientation 0/90/180/270 */}
               <div className="space-y-1">

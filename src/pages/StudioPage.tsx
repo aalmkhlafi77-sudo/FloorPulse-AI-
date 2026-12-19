@@ -61,10 +61,21 @@ import {
 } from '../engines/areaRug/rugPlacement';
 import { generateHallRugLayout } from '../engines/areaRug/rugLayoutEngine';
 import { getRugCanvasHandlePositions } from '../engines/areaRug/rugRenderer';
+import {
+  canEditSecondarySide,
+  resolveEffectiveLayerKey,
+  resolveEffectiveStudioLayer,
+  resolveEffectiveStudioSide,
+} from '../engines/studio/studioSide';
+import {
+  createDefaultPlainCarpetConfig,
+  resolvePlainCarpetConfig,
+} from '../engines/visualization/plainCarpetRenderer';
 import { validateAndReadImageFile } from '../services/images/imageValidation';
 import { isAllowedImageSource } from '../services/images/imagePolicy';
 import { formatArea, triggerDownload, uid } from '../utils/format';
 import { StudioControls } from '../components/studio/StudioControls';
+import { PlainCarpetCatalogSavePayload } from '../components/studio/PlainCarpetPanel';
 import { FlatRepeatPreviewModal } from '../components/studio/FlatRepeatPreviewModal';
 import { RugBlueprint2DCanvas } from '../components/studio/RugBlueprint2DCanvas';
 import { RugRectifyModal } from '../components/studio/RugRectifyModal';
@@ -98,6 +109,7 @@ export function StudioPage({ store }: StudioPageProps) {
     customScenes,
     persistCustomScenes,
     catalog,
+    persistCatalog,
     prefs,
     setPrefs,
     pushToast,
@@ -132,6 +144,7 @@ export function StudioPage({ store }: StudioPageProps) {
   const [tracingPoly, setTracingPoly] = useState<{ x: number; y: number }[] | null>(null);
   const [repeatPreviewOpen, setRepeatPreviewOpen] = useState(false);
   const [rectifyModalRugId, setRectifyModalRugId] = useState<string | null>(null);
+  const [plainCarpetRectifyOpen, setPlainCarpetRectifyOpen] = useState(false);
   const [isSceneLoading, setIsSceneLoading] = useState(false);
   const [sceneLoadError, setSceneLoadError] = useState<string | null>(null);
   const sceneSwitchSeqRef = useRef(0);
@@ -176,7 +189,9 @@ export function StudioPage({ store }: StudioPageProps) {
     () => allScenes.find((s) => s.id === studio.sceneId) ?? allScenes[0],
     [allScenes, studio.sceneId],
   );
-  const activeLayer: MaterialLayerConfig = studio.activeSide === 'A' ? studio.layerA : studio.layerB;
+  const effectiveSide = resolveEffectiveStudioSide(studio);
+  const showSecondaryControls = canEditSecondarySide(studio.compareMode);
+  const activeLayer: MaterialLayerConfig = resolveEffectiveStudioLayer(studio);
   const effectiveAreaRugLayout = useMemo(() => resolveEffectiveAreaRugLayout(studio), [studio]);
   const isNonLegacyAreaRug =
     activeLayer.layingMode === 'center_rug' && !effectiveAreaRugLayout.legacyRepeatMode;
@@ -193,7 +208,7 @@ export function StudioPage({ store }: StudioPageProps) {
         panX: pan.x,
         panY: pan.y,
         hoveredHandle,
-        rugSelectedId: studioRef.current.areaRugLayout?.selectedRugId ?? null,
+        rugSelectedId: resolveEffectiveAreaRugLayout(studioRef.current).selectedRugId ?? null,
         rugHoveredHandle,
         tracingPoly,
       });
@@ -313,6 +328,12 @@ export function StudioPage({ store }: StudioPageProps) {
     if (studio.areaRugLayout?.hallConfig.altTextureUrl) {
       urls.add(studio.areaRugLayout.hallConfig.altTextureUrl);
     }
+    for (const r of studio.areaRugLayoutB?.rugs ?? []) {
+      if (r.textureUrl) urls.add(r.textureUrl);
+    }
+    if (studio.areaRugLayoutB?.hallConfig.altTextureUrl) {
+      urls.add(studio.areaRugLayoutB.hallConfig.altTextureUrl);
+    }
     urls.forEach((url) => {
       if (!rugMap.has(url)) {
         loadImage(url).then((img) => {
@@ -325,7 +346,7 @@ export function StudioPage({ store }: StudioPageProps) {
     return () => {
       active = false;
     };
-  }, [studio.layerA.textureUrl, studio.layerB.textureUrl, studio.areaRugLayout]);
+  }, [studio.layerA.textureUrl, studio.layerB.textureUrl, studio.areaRugLayout, studio.areaRugLayoutB]);
 
   // Redraw on any state/resource/viewport change
   useEffect(() => {
@@ -1032,12 +1053,11 @@ export function StudioPage({ store }: StudioPageProps) {
   const handleUpdateAreaRugLayout = useCallback(
     (updater: (prev: AreaRugLayoutState) => AreaRugLayoutState, recordHistory = false) => {
       updateStudio((prev) => {
-        const current = resolveEffectiveAreaRugLayout(prev);
+        const targetSide = resolveEffectiveStudioSide(prev);
+        const current = resolveEffectiveAreaRugLayout(prev, targetSide);
         const nextLayout = updater(current);
-        const targetKey =
-          prev.compareMode === 'two_models' || prev.compareMode === 'side_by_side'
-            ? (prev.activeSide === 'B' ? 'layerB' : 'layerA')
-            : 'layerA';
+        const targetKey = targetSide === 'B' ? 'layerB' : 'layerA';
+        const layoutKey = targetSide === 'B' ? 'areaRugLayoutB' : 'areaRugLayout';
         const sel =
           nextLayout.rugs.find((r) => r.id === nextLayout.selectedRugId) ?? nextLayout.rugs[0];
         const nextLayer =
@@ -1054,7 +1074,7 @@ export function StudioPage({ store }: StudioPageProps) {
         return {
           ...prev,
           [targetKey]: nextLayer,
-          areaRugLayout: nextLayout,
+          [layoutKey]: nextLayout,
         };
       }, recordHistory);
     },
@@ -1073,17 +1093,20 @@ export function StudioPage({ store }: StudioPageProps) {
         ? img.naturalWidth / img.naturalHeight
         : 1;
     const repeatWidthCm = Math.max(10, Math.min(800, Math.round(baseLenCm * naturalAspect)));
+    const isPlainItem = item.category === 'موكيت سادة' || item.isPlainCarpet === true;
 
     updateStudio((prev) => {
-      const targetKey = prev.compareMode === 'two_models' || prev.compareMode === 'side_by_side'
-        ? (prev.activeSide === 'B' ? 'layerB' : 'layerA')
-        : 'layerA';
+      const targetSide = resolveEffectiveStudioSide(prev);
+      const targetKey = targetSide === 'B' ? 'layerB' : 'layerA';
+      const layoutKey = targetSide === 'B' ? 'areaRugLayoutB' : 'areaRugLayout';
       const nextLaying =
-        item.flooringSystem === 'area_rug'
-          ? 'center_rug'
-          : prev[targetKey].layingMode === 'blank'
-            ? 'wall_to_wall'
-            : prev[targetKey].layingMode;
+        isPlainItem
+          ? 'plain_carpet'
+          : item.flooringSystem === 'area_rug'
+            ? 'center_rug'
+            : prev[targetKey].layingMode === 'blank'
+              ? 'wall_to_wall'
+              : prev[targetKey].layingMode;
 
       const updatedLayer: MaterialLayerConfig = {
         ...prev[targetKey],
@@ -1096,6 +1119,18 @@ export function StudioPage({ store }: StudioPageProps) {
         repeatWidthCm,
         repeatAspectLocked: true,
         layingMode: nextLaying,
+        ...(isPlainItem
+          ? {
+              plainCarpet: {
+                ...createDefaultPlainCarpetConfig(),
+                ...(prev[targetKey].plainCarpet ?? {}),
+                colorFidelityMode: 'original_color',
+                pileMode: item.pileDirection === 'free' ? 'free' : 'longitudinal',
+                cropMargins: { top: 0, right: 0, bottom: 0, left: 0 },
+                rectifyQuad: undefined,
+              },
+            }
+          : {}),
         ...(item.defaultRugLengthM ? { rugLengthM: item.defaultRugLengthM } : {}),
         ...(item.defaultRugWidthM ? { rugWidthM: item.defaultRugWidthM } : {}),
         ...(item.defaultRugShape ? { rugShape: item.defaultRugShape } : {}),
@@ -1103,9 +1138,10 @@ export function StudioPage({ store }: StudioPageProps) {
         ...(item.piecePrice !== undefined ? { rugPiecePrice: item.piecePrice } : {}),
       };
 
-      let nextAreaRugLayout = prev.areaRugLayout;
-      if (nextLaying === 'center_rug' && !prev.areaRugLayout?.legacyRepeatMode) {
-        const curLayout = resolveEffectiveAreaRugLayout({ ...prev, [targetKey]: updatedLayer });
+      const targetLayoutPrev = targetSide === 'B' ? prev.areaRugLayoutB : prev.areaRugLayout;
+      let nextTargetAreaRugLayout = targetLayoutPrev;
+      if (nextLaying === 'center_rug' && !targetLayoutPrev?.legacyRepeatMode) {
+        const curLayout = resolveEffectiveAreaRugLayout({ ...prev, [targetKey]: updatedLayer }, targetSide);
         const selId = curLayout.selectedRugId ?? curLayout.rugs[0]?.id;
         const patchedRugs = curLayout.rugs.map((r, idx) => {
           if (curLayout.mode === 'single' ? idx === 0 : r.id === selId) {
@@ -1132,13 +1168,13 @@ export function StudioPage({ store }: StudioPageProps) {
           }
           return r;
         });
-        nextAreaRugLayout = { ...curLayout, rugs: patchedRugs };
+        nextTargetAreaRugLayout = { ...curLayout, rugs: patchedRugs };
       }
 
       return {
         ...prev,
         [targetKey]: updatedLayer,
-        ...(nextAreaRugLayout ? { areaRugLayout: nextAreaRugLayout } : {}),
+        ...(nextTargetAreaRugLayout ? { [layoutKey]: nextTargetAreaRugLayout } : {}),
       };
     }, true);
   };
@@ -1158,11 +1194,14 @@ export function StudioPage({ store }: StudioPageProps) {
     const repeatWidthCm = Math.max(10, Math.min(800, Math.round(baseLenCm * naturalAspect)));
     const cleanName = file.name.replace(/\.[^.]+$/, '').slice(0, 32) || 'خامة مخصصة';
 
+    let resultLayingMode: MaterialLayerConfig['layingMode'] = activeLayer.layingMode;
     updateStudio((prev) => {
-      const targetKey = prev.compareMode === 'two_models' || prev.compareMode === 'side_by_side'
-        ? (prev.activeSide === 'B' ? 'layerB' : 'layerA')
-        : 'layerA';
+      const targetSide = resolveEffectiveStudioSide(prev);
+      const targetKey = targetSide === 'B' ? 'layerB' : 'layerA';
+      const layoutKey = targetSide === 'B' ? 'areaRugLayoutB' : 'areaRugLayout';
       const nextLaying = prev[targetKey].layingMode === 'blank' ? 'wall_to_wall' : prev[targetKey].layingMode;
+      resultLayingMode = nextLaying;
+
       const updatedLayer: MaterialLayerConfig = {
         ...prev[targetKey],
         catalogItemId: null,
@@ -1174,11 +1213,21 @@ export function StudioPage({ store }: StudioPageProps) {
         repeatWidthCm,
         repeatAspectLocked: true,
         layingMode: nextLaying,
+        ...(nextLaying === 'plain_carpet'
+          ? {
+              plainCarpet: {
+                ...resolvePlainCarpetConfig(prev[targetKey]),
+                cropMargins: { top: 0, right: 0, bottom: 0, left: 0 },
+                rectifyQuad: undefined,
+              },
+            }
+          : {}),
       };
 
-      let nextAreaRugLayout = prev.areaRugLayout;
-      if (nextLaying === 'center_rug' && !prev.areaRugLayout?.legacyRepeatMode) {
-        const curLayout = resolveEffectiveAreaRugLayout({ ...prev, [targetKey]: updatedLayer });
+      const targetLayoutPrev = targetSide === 'B' ? prev.areaRugLayoutB : prev.areaRugLayout;
+      let nextTargetAreaRugLayout = targetLayoutPrev;
+      if (nextLaying === 'center_rug' && !targetLayoutPrev?.legacyRepeatMode) {
+        const curLayout = resolveEffectiveAreaRugLayout({ ...prev, [targetKey]: updatedLayer }, targetSide);
         const selId = curLayout.selectedRugId ?? curLayout.rugs[0]?.id;
         const patchedRugs = curLayout.rugs.map((r, idx) => {
           if (curLayout.mode === 'single' ? idx === 0 : r.id === selId) {
@@ -1205,19 +1254,21 @@ export function StudioPage({ store }: StudioPageProps) {
           }
           return r;
         });
-        nextAreaRugLayout = { ...curLayout, rugs: patchedRugs };
+        nextTargetAreaRugLayout = { ...curLayout, rugs: patchedRugs };
       }
 
       return {
         ...prev,
         [targetKey]: updatedLayer,
-        ...(nextAreaRugLayout ? { areaRugLayout: nextAreaRugLayout } : {}),
+        ...(nextTargetAreaRugLayout ? { [layoutKey]: nextTargetAreaRugLayout } : {}),
       };
     }, true);
 
-    if (activeLayer.layingMode === 'center_rug' && !effectiveAreaRugLayout.legacyRepeatMode) {
+    if (resultLayingMode === 'center_rug' && !effectiveAreaRugLayout.legacyRepeatMode) {
       setActiveTool('rug');
       pushToast('success', `تم تحميل السجادة "${cleanName}" كقطعة كاملة دون تكرار مع الحفاظ على التناسب الطبيعي.`);
+    } else if (resultLayingMode === 'plain_carpet') {
+      pushToast('success', `تم تحميل عينة الموكيت السادة "${cleanName}" بنسيج متصل ولون أصلي دقيق.`);
     } else {
       pushToast('success', `تم تحميل الخامة "${cleanName}" بنسبة أبعادها الطبيعية (${repeatWidthCm}×${baseLenCm} cm).`);
     }
@@ -1263,20 +1314,71 @@ export function StudioPage({ store }: StudioPageProps) {
 
   const handleUpdateLayer = (patch: Partial<MaterialLayerConfig>, recordHistory = false) => {
     updateStudio((prev) => {
-      const targetKey = prev.compareMode === 'two_models' || prev.compareMode === 'side_by_side'
-        ? (prev.activeSide === 'B' ? 'layerB' : 'layerA')
-        : 'layerA';
-      const nextLayer = { ...prev[targetKey], ...patch };
-      let nextAreaRugLayout = prev.areaRugLayout;
-      if (patch.layingMode === 'center_rug' && !prev.areaRugLayout) {
-        nextAreaRugLayout = createInitialAreaRugLayout(nextLayer);
+      const targetSide = resolveEffectiveStudioSide(prev);
+      const targetKey = targetSide === 'B' ? 'layerB' : 'layerA';
+      const layoutKey = targetSide === 'B' ? 'areaRugLayoutB' : 'areaRugLayout';
+      const nextLayer: MaterialLayerConfig = {
+        ...prev[targetKey],
+        ...patch,
+        ...(patch.layingMode === 'plain_carpet' && !patch.plainCarpet && !prev[targetKey].plainCarpet
+          ? { plainCarpet: createDefaultPlainCarpetConfig() }
+          : {}),
+      };
+      const curTargetLayout = targetSide === 'B' ? prev.areaRugLayoutB : prev.areaRugLayout;
+      let nextTargetLayout = curTargetLayout;
+      if (patch.layingMode === 'center_rug' && !curTargetLayout) {
+        nextTargetLayout = createInitialAreaRugLayout(nextLayer);
       }
       return {
         ...prev,
         [targetKey]: nextLayer,
-        ...(nextAreaRugLayout !== prev.areaRugLayout ? { areaRugLayout: nextAreaRugLayout } : {}),
+        ...(nextTargetLayout !== curTargetLayout ? { [layoutKey]: nextTargetLayout } : {}),
       };
     }, recordHistory);
+  };
+
+  const handleSavePlainCarpetToCatalog = async (payload: PlainCarpetCatalogSavePayload) => {
+    const texUrl = activeLayer.textureUrl || '/assets/textures/beige-loop-carpet.jpg';
+    const existingIdx = catalog.findIndex((c) => c.id === activeLayer.catalogItemId);
+    const id = existingIdx >= 0 ? catalog[existingIdx].id : uid('mat');
+    const savedItem: CatalogItem = {
+      ...(existingIdx >= 0 ? catalog[existingIdx] : {}),
+      id,
+      sku: existingIdx >= 0 ? catalog[existingIdx].sku : `PC-${id.slice(-4).toUpperCase()}`,
+      name: payload.name,
+      collection: existingIdx >= 0 ? catalog[existingIdx].collection : 'موكيت سادة',
+      color: payload.color,
+      category: 'موكيت سادة',
+      flooringSystem: 'roll',
+      isPlainCarpet: true,
+      pricePerM2: payload.pricePerM2,
+      rollWidthM: payload.rollWidthM,
+      rollLengthM: payload.rollLengthM,
+      patternRepeatM: 0,
+      pileDirection: payload.pileDirection,
+      colorCode: payload.colorCode,
+      yarnType: payload.yarnType,
+      pileType: payload.pileType,
+      pileHeightMm: payload.pileHeightMm,
+      totalThicknessMm: payload.totalThicknessMm,
+      specs:
+        [payload.yarnType, payload.pileType, payload.pileHeightMm ? `${payload.pileHeightMm}mm` : '']
+          .filter(Boolean)
+          .join(' · ') || 'موكيت سادة متجانس',
+      imageUrl: texUrl,
+      textureUrl: texUrl,
+      createdAt: existingIdx >= 0 ? catalog[existingIdx].createdAt : new Date().toISOString(),
+    };
+
+    const nextCatalog =
+      existingIdx >= 0
+        ? catalog.map((c, idx) => (idx === existingIdx ? savedItem : c))
+        : [savedItem, ...catalog];
+    const ok = await persistCatalog(nextCatalog);
+    if (ok) {
+      handleUpdateLayer({ catalogItemId: savedItem.id, name: savedItem.name }, true);
+      pushToast('success', `تم حفظ "${savedItem.name}" في الكتالوج كـ «موكيت سادة».`);
+    }
   };
 
   const handleAddFurniture = async (asset: FurnitureAsset) => {
@@ -1564,12 +1666,18 @@ export function StudioPage({ store }: StudioPageProps) {
     ];
     if (!isSimplePolygon(fullPoly, 200, 4) || !isValidQuad(fullQuad)) return;
     updateStudio(
-      (prev) => ({
-        ...prev,
-        floorPoly: fullPoly,
-        perspectiveQuad: fullQuad,
-        layerA: { ...prev.layerA, layingMode: prev.layerA.layingMode === 'center_rug' ? 'wall_to_wall' : prev.layerA.layingMode },
-      }),
+      (prev) => {
+        const targetKey = resolveEffectiveLayerKey(prev);
+        return {
+          ...prev,
+          floorPoly: fullPoly,
+          perspectiveQuad: fullQuad,
+          [targetKey]: {
+            ...prev[targetKey],
+            layingMode: prev[targetKey].layingMode === 'center_rug' ? 'wall_to_wall' : prev[targetKey].layingMode,
+          },
+        };
+      },
       true,
     );
     setTracingPoly(null);
@@ -1696,6 +1804,9 @@ export function StudioPage({ store }: StudioPageProps) {
                       layerB: { ...prev.layerB, offsetX: 0, offsetY: 0, rotationDeg: 0, skewX: 0, qiblaAngleDeg: 0 },
                       ...(prev.areaRugLayout
                         ? { areaRugLayout: createInitialAreaRugLayout(prev.layerA) }
+                        : {}),
+                      ...(prev.areaRugLayoutB
+                        ? { areaRugLayoutB: createInitialAreaRugLayout(prev.layerB) }
                         : {}),
                     }),
                     true,
@@ -1969,15 +2080,16 @@ export function StudioPage({ store }: StudioPageProps) {
                 <option value="single">معاينة منفردة</option>
               </select>
 
-              {(studio.compareMode === 'two_models' || studio.compareMode === 'side_by_side') && (
+              {showSecondaryControls && (
                 <button
                   type="button"
+                  data-testid="studio-side-switcher-btn"
                   onClick={() =>
                     updateStudio((prev) => ({ ...prev, activeSide: prev.activeSide === 'A' ? 'B' : 'A' }), true)
                   }
                   className="rounded-lg border border-[var(--fp-gold)]/50 bg-amber-500/10 px-2.5 py-1.5 text-xs font-bold text-[var(--fp-gold)] whitespace-nowrap"
                 >
-                  التعديل على الجانب {studio.activeSide}
+                  التعديل على الجانب {effectiveSide}
                 </button>
               )}
             </div>
@@ -2045,9 +2157,11 @@ export function StudioPage({ store }: StudioPageProps) {
             <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
               <div className="flex items-baseline gap-2 flex-wrap">
                 <h2 className="text-xs lg:text-sm font-bold text-[var(--fp-gold)]">مكتبة الخامات السريعة</h2>
-                <span className="text-[11px] text-[var(--fp-muted)]">
-                  الجانب {studio.activeSide}
-                </span>
+                {showSecondaryControls && (
+                  <span data-testid="studio-swatch-side-label" className="text-[11px] text-[var(--fp-muted)]">
+                    الجانب {effectiveSide}
+                  </span>
+                )}
               </div>
               <label className="relative flex items-center">
                 <Search className="pointer-events-none absolute right-2.5 h-3.5 w-3.5 text-[var(--fp-muted)]" />
@@ -2111,6 +2225,8 @@ export function StudioPage({ store }: StudioPageProps) {
               areaRugLayout={effectiveAreaRugLayout}
               onUpdateAreaRugLayout={handleUpdateAreaRugLayout}
               onOpenRectifyModal={(rugId) => setRectifyModalRugId(rugId)}
+              onOpenPlainCarpetRectify={() => setPlainCarpetRectifyOpen(true)}
+              onSavePlainCarpetToCatalog={handleSavePlainCarpetToCatalog}
               onActivateRugTool={() => setActiveTool('rug')}
               onUploadRugAltTexture={handleUploadRugAltTexture}
               onSelectScene={handleSelectScene}
@@ -2211,15 +2327,39 @@ export function StudioPage({ store }: StudioPageProps) {
           rectifyModalRugId
             ? effectiveAreaRugLayout.rugs.find((r) => r.id === rectifyModalRugId) ?? null
             : null;
+        const isPlainCropActive = Boolean(!rectifyTarget && plainCarpetRectifyOpen);
+        const plainCfg = isPlainCropActive ? resolvePlainCarpetConfig(activeLayer) : null;
         return (
           <RugRectifyModal
-            open={Boolean(rectifyTarget)}
-            title={rectifyTarget?.name ?? activeLayer.name}
+            open={Boolean(rectifyTarget) || isPlainCropActive}
+            title={
+              rectifyTarget?.name ??
+              (isPlainCropActive ? `قص وتسوية عينة الموكيت السادة — ${activeLayer.name}` : activeLayer.name)
+            }
             imageUrl={rectifyTarget?.textureUrl ?? activeLayer.textureUrl}
-            initialQuad={rectifyTarget?.rectifyQuad}
-            initialCropMargins={rectifyTarget?.cropMargins}
-            onClose={() => setRectifyModalRugId(null)}
+            initialQuad={rectifyTarget ? rectifyTarget.rectifyQuad : plainCfg?.rectifyQuad}
+            initialCropMargins={rectifyTarget ? rectifyTarget.cropMargins : plainCfg?.cropMargins}
+            onClose={() => {
+              setRectifyModalRugId(null);
+              setPlainCarpetRectifyOpen(false);
+            }}
             onApply={(quad, cropMargins: AreaRugCropMargins, aspectWOverH: number) => {
+              if (isPlainCropActive) {
+                const curCfg = resolvePlainCarpetConfig(activeLayer);
+                handleUpdateLayer(
+                  {
+                    plainCarpet: {
+                      ...curCfg,
+                      rectifyQuad: quad,
+                      cropMargins,
+                    },
+                  },
+                  true,
+                );
+                setPlainCarpetRectifyOpen(false);
+                pushToast('success', 'تم قص وتسوية حدود عينة الموكيت السادة وحساب درجة اللون من المنطقة الصافية.');
+                return;
+              }
               if (!rectifyTarget) return;
               handleUpdateAreaRugLayout(
                 (prev) => ({

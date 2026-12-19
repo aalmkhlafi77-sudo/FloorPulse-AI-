@@ -95,6 +95,20 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
   const [diagnosticPreview, setDiagnosticPreview] = useState(false);
 
   const system: FlooringSystem = activeProject?.config.flooringSystem ?? 'roll';
+  const selectedRoomCatalogItem = roomCatalogId
+    ? store.catalog.find((c) => c.id === roomCatalogId) ?? null
+    : null;
+  const selectedRoomCatalogIsPlain = Boolean(
+    selectedRoomCatalogItem &&
+      (selectedRoomCatalogItem.category === 'موكيت سادة' || selectedRoomCatalogItem.isPlainCarpet),
+  );
+  const isPlainCarpetMode =
+    system === 'roll' &&
+    Boolean(activeProject?.config.isPlainCarpetMode || activeProject?.rooms.some((r) => r.isPlainCarpet));
+  const pileRotationConflict =
+    (system === 'roll' || system === 'mosque') &&
+    Boolean(activeProject?.config.allowAutoRotate) &&
+    Boolean(activeProject?.config.unifyPileDirection || isPlainCarpetMode);
 
   const calc = useMemo(() => {
     if (!activeProject) return null;
@@ -349,6 +363,12 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
       }
     }
 
+    const effectiveRoomPlainCarpet =
+      system === 'roll' &&
+      (isPlainCarpetMode ||
+        selectedRoomCatalogIsPlain ||
+        Boolean(editingRoomId && activeProject.rooms.find((r) => r.id === editingRoomId)?.isPlainCarpet));
+
     let customPrice: number | undefined;
     let customRollW: number | undefined;
     let customRollL: number | undefined;
@@ -379,21 +399,26 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
         }
         customRollL = lNum;
       }
-      if (roomRepeatM.trim() !== '') {
-        const repNum = parseStrictNumber(roomRepeatM);
-        if (repNum === null) {
-          setFormError('رفض الإدخال: تكرار النقشة المخصص غير صالح.');
-          return;
+      if (effectiveRoomPlainCarpet) {
+        customRepeat = 0;
+        customOffset = 0;
+      } else {
+        if (roomRepeatM.trim() !== '') {
+          const repNum = parseStrictNumber(roomRepeatM);
+          if (repNum === null) {
+            setFormError('رفض الإدخال: تكرار النقشة المخصص غير صالح.');
+            return;
+          }
+          customRepeat = repNum;
         }
-        customRepeat = repNum;
-      }
-      if (roomPatternOffsetM.trim() !== '') {
-        const offNum = parseStrictNumber(roomPatternOffsetM);
-        if (offNum === null || offNum < 0 || offNum > CUTTING_LIMITS.MAX_PATTERN_REPEAT_M) {
-          setFormError('رفض الإدخال: نقطة بدء النقشة يجب أن تكون رقماً غير سالب.');
-          return;
+        if (roomPatternOffsetM.trim() !== '') {
+          const offNum = parseStrictNumber(roomPatternOffsetM);
+          if (offNum === null || offNum < 0 || offNum > CUTTING_LIMITS.MAX_PATTERN_REPEAT_M) {
+            setFormError('رفض الإدخال: نقطة بدء النقشة يجب أن تكون رقماً غير سالب.');
+            return;
+          }
+          customOffset = offNum;
         }
-        customOffset = offNum;
       }
       if (customRollW !== undefined || customRollL !== undefined || customRepeat !== undefined) {
         const rCheck = validateRollConfig({
@@ -430,6 +455,7 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
       patternStartOffsetM: customOffset,
       lotNumber: roomLotNumber.trim() || undefined,
       allowSeams: roomAllowSeams === 'inherit' ? undefined : roomAllowSeams === 'yes',
+      ...(effectiveRoomPlainCarpet ? { isPlainCarpet: true } : {}),
       columnCount: validCols,
       columnAreaM2: validColArea,
       rugShape: system === 'area_rug' ? rugShape : undefined,
@@ -698,6 +724,48 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
         )}
 
         {/* System-specific parameter block */}
+        {system === 'roll' && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs">
+            <div>
+              <span className="font-bold text-emerald-300">
+                {isPlainCarpetMode ? 'نمط الموكيت السادة (بدون تكرار نقشة)' : 'نمط السجاد / الموكيت المنقوش'}
+              </span>
+              <span className="mr-2 text-[11px] text-[var(--fp-muted)]">
+                {isPlainCarpetMode
+                  ? 'تكرار النقشة معطّل تلقائياً (0m) مع دعم قيد توحيد اتجاه الوبرة.'
+                  : 'يمكن تفعيل نمط الموكيت السادة لإخفاء تكرار النقشة وتوحيد اتجاه الوبرة.'}
+              </span>
+            </div>
+            <button
+              type="button"
+              data-testid="calc-plain-carpet-toggle"
+              onClick={() => {
+                const next = !isPlainCarpetMode;
+                void updateActiveProject((p) => ({
+                  ...p,
+                  config: {
+                    ...p.config,
+                    isPlainCarpetMode: next,
+                    patternRepeatM: next ? 0 : p.config.patternRepeatM,
+                    unifyPileDirection: next ? true : p.config.unifyPileDirection,
+                    allowAutoRotate: next ? false : p.config.allowAutoRotate,
+                  },
+                  rooms: next
+                    ? p.rooms.map((r) => ({ ...r, isPlainCarpet: true, patternRepeatM: 0, patternStartOffsetM: 0 }))
+                    : p.rooms.map((r) => ({ ...r, isPlainCarpet: false })),
+                }));
+              }}
+              className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-colors ${
+                isPlainCarpetMode
+                  ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                  : 'border-[var(--fp-border)] bg-[var(--fp-panel)] text-[var(--fp-text)] hover:border-emerald-400'
+              }`}
+            >
+              {isPlainCarpetMode ? '✓ وضع الموكيت السادة مفعّل' : 'تفعيل وضع الموكيت السادة'}
+            </button>
+          </div>
+        )}
+
         {(system === 'roll' || system === 'mosque') && (
           <div className="grid grid-cols-2 gap-3 md:grid-cols-4 lg:grid-cols-6">
             <label className="space-y-1">
@@ -716,14 +784,16 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
                 className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num"
               />
             </label>
-            <label className="space-y-1">
-              <span className="block text-[11px] font-semibold text-[var(--fp-muted)]">تكرار النقشة (m)</span>
-              <EnglishNumberInput
-                value={activeProject.config.patternRepeatM}
-                onValueChange={(raw) => { if (raw !== '') updateNumericConfig('patternRepeatM', raw); }}
-                className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num"
-              />
-            </label>
+            {!isPlainCarpetMode && (
+              <label className="space-y-1">
+                <span className="block text-[11px] font-semibold text-[var(--fp-muted)]">تكرار النقشة (m)</span>
+                <EnglishNumberInput
+                  value={activeProject.config.patternRepeatM}
+                  onValueChange={(raw) => { if (raw !== '') updateNumericConfig('patternRepeatM', raw); }}
+                  className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num"
+                />
+              </label>
+            )}
             <label className="space-y-1">
               <span className="block text-[11px] font-semibold text-[var(--fp-muted)]">سماحية القص (m)</span>
               <EnglishNumberInput
@@ -929,36 +999,72 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
         </div>
 
         {(system === 'roll' || system === 'mosque') && (
-          <div className="flex flex-wrap items-center gap-5 pt-1 text-xs font-semibold">
-            <label className="inline-flex items-center gap-2 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={activeProject.config.allowAutoRotate}
-                onChange={(e) =>
-                  void updateActiveProject((p) => ({
-                    ...p,
-                    config: { ...p.config, allowAutoRotate: e.target.checked },
-                  }))
-                }
-                className="h-4 w-4 accent-[#F5C451]"
-              />
-              <span>السماح بالتدوير التلقائي (عند عدم وجود قيد لاتجاه الوبرة)</span>
-            </label>
-            <label className="inline-flex items-center gap-2 cursor-pointer">
-              <input
-                type="checkbox"
-                data-testid="allow-seams-checkbox"
-                checked={activeProject.config.allowSeams !== false}
-                onChange={(e) =>
-                  void updateActiveProject((p) => ({
-                    ...p,
-                    config: { ...p.config, allowSeams: e.target.checked },
-                  }))
-                }
-                className="h-4 w-4 accent-[#0E7490]"
-              />
-              <span>السماح بالوصلات (Seaming) عند تجاوز طول الرول</span>
-            </label>
+          <div className="space-y-2 pt-1">
+            <div className="flex flex-wrap items-center gap-5 text-xs font-semibold">
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  data-testid="allow-auto-rotate-checkbox"
+                  checked={activeProject.config.allowAutoRotate}
+                  onChange={(e) =>
+                    void updateActiveProject((p) => ({
+                      ...p,
+                      config: { ...p.config, allowAutoRotate: e.target.checked },
+                    }))
+                  }
+                  className="h-4 w-4 accent-[#F5C451]"
+                />
+                <span>السماح بالتدوير التلقائي (عند عدم وجود قيد لاتجاه الوبرة)</span>
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  data-testid="calc-unify-pile-checkbox"
+                  checked={Boolean(activeProject.config.unifyPileDirection)}
+                  onChange={(e) => {
+                    const unify = e.target.checked;
+                    void updateActiveProject((p) => ({
+                      ...p,
+                      config: {
+                        ...p.config,
+                        unifyPileDirection: unify,
+                        allowAutoRotate: unify ? false : p.config.allowAutoRotate,
+                      },
+                    }));
+                  }}
+                  className="h-4 w-4 accent-[#10B981]"
+                />
+                <span>توحيد اتجاه الوبرة لجميع الشرائح</span>
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  data-testid="allow-seams-checkbox"
+                  checked={activeProject.config.allowSeams !== false}
+                  onChange={(e) =>
+                    void updateActiveProject((p) => ({
+                      ...p,
+                      config: { ...p.config, allowSeams: e.target.checked },
+                    }))
+                  }
+                  className="h-4 w-4 accent-[#0E7490]"
+                />
+                <span>السماح بالوصلات (Seaming) عند تجاوز طول الرول</span>
+              </label>
+            </div>
+
+            {pileRotationConflict && (
+              <div
+                role="alert"
+                data-testid="calc-pile-rotation-warning"
+                className="flex items-start gap-2 rounded-lg border border-amber-500/45 bg-amber-500/10 px-3 py-2 text-[11px] font-semibold text-amber-300"
+              >
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>
+                  تحذير اتجاه الوبرة: تفعيل التدوير التلقائي مع الموكيت السادة أو خيار «توحيد اتجاه الوبرة» قد يدير بعض الشرائح 90° ويسبب اختلافاً بصرياً في انعكاس الوبرة. أوقف التدوير التلقائي للحفاظ على اتجاه موحد.
+                </span>
+              </div>
+            )}
           </div>
         )}
       </section>
@@ -1177,11 +1283,12 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
                         setRoomCatalogId(cid);
                         const found = store.catalog.find((c) => c.id === cid);
                         if (found) {
+                          const isPlain = found.category === 'موكيت سادة' || Boolean(found.isPlainCarpet);
                           setRoomMaterialName(found.name);
                           setRoomPriceM2(String(found.pricePerM2));
                           setRoomRollWid(String(found.rollWidthM));
                           setRoomRollLen(String(found.rollLengthM));
-                          setRoomRepeatM(String(found.patternRepeatM));
+                          setRoomRepeatM(isPlain ? '0' : String(found.patternRepeatM));
                         }
                       }}
                       className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-surface)] px-2 py-1.5 text-xs"
@@ -1242,24 +1349,28 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
                       className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-surface)] px-2 py-1.5 text-xs font-num"
                     />
                   </label>
-                  <label className="space-y-1">
-                    <span className="text-[10px] font-semibold text-[var(--fp-muted)]">تكرار النقشة (m)</span>
-                    <EnglishNumberInput
-                      value={roomRepeatM}
-                      onValueChange={setRoomRepeatM}
-                      placeholder={String(activeProject.config.patternRepeatM)}
-                      className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-surface)] px-2 py-1.5 text-xs font-num"
-                    />
-                  </label>
-                  <label className="space-y-1">
-                    <span className="text-[10px] font-semibold text-[var(--fp-muted)]">بداية النقشة / الوصلة (m)</span>
-                    <EnglishNumberInput
-                      value={roomPatternOffsetM}
-                      onValueChange={setRoomPatternOffsetM}
-                      placeholder="اختياري"
-                      className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-surface)] px-2 py-1.5 text-xs font-num"
-                    />
-                  </label>
+                  {!(isPlainCarpetMode || selectedRoomCatalogIsPlain) && (
+                    <>
+                      <label className="space-y-1">
+                        <span className="text-[10px] font-semibold text-[var(--fp-muted)]">تكرار النقشة (m)</span>
+                        <EnglishNumberInput
+                          value={roomRepeatM}
+                          onValueChange={setRoomRepeatM}
+                          placeholder={String(activeProject.config.patternRepeatM)}
+                          className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-surface)] px-2 py-1.5 text-xs font-num"
+                        />
+                      </label>
+                      <label className="space-y-1">
+                        <span className="text-[10px] font-semibold text-[var(--fp-muted)]">بداية النقشة / الوصلة (m)</span>
+                        <EnglishNumberInput
+                          value={roomPatternOffsetM}
+                          onValueChange={setRoomPatternOffsetM}
+                          placeholder="اختياري"
+                          className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-surface)] px-2 py-1.5 text-xs font-num"
+                        />
+                      </label>
+                    </>
+                  )}
                   <label className="space-y-1">
                     <span className="text-[10px] font-semibold text-[var(--fp-muted)]">الوصلات الطولية</span>
                     <select
@@ -1360,6 +1471,11 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
                         {r.pileDirectionOverride && (
                           <div className="text-[10px] font-normal text-[var(--fp-cyan)]">
                             قيد وبرة: {r.pileDirectionOverride === 'directional' ? 'مقيد' : r.pileDirectionOverride === 'free' ? 'حر' : 'ثنائي'}
+                          </div>
+                        )}
+                        {r.isPlainCarpet && (
+                          <div data-testid="calc-plain-badge" className="text-[10px] font-semibold text-emerald-400">
+                            موكيت سادة · بدون تكرار نقشة
                           </div>
                         )}
                       </td>

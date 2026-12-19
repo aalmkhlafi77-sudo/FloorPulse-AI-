@@ -2,13 +2,19 @@ import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 're
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { GalleryTemplate, RollGalleryItem, RollGalleryState } from '../../types';
+import { CatalogItem, GalleryTemplate, RollGalleryItem, RollGalleryState } from '../../types';
 import {
+  clampNumber,
   computeGalleryRowLayout,
   computeRollUvMetrics,
   computeShowroomFloorUvRepeat,
+  isRollPlainCarpet,
   normalizeCropRect,
 } from '../../engines/gallery/rollGalleryMath';
+import {
+  buildPlainCarpetSurface,
+  createDefaultPlainCarpetConfig,
+} from '../../engines/visualization/plainCarpetRenderer';
 import { formatNum } from '../../utils/format';
 
 const SHOWROOM_FLOOR_WIDTH_M = 52;
@@ -23,6 +29,7 @@ export interface RollGalleryCanvasHandle {
 
 interface RollGalleryCanvas3DProps {
   gallery: RollGalleryState;
+  catalog?: CatalogItem[];
   viewPreset: GalleryViewPreset;
   onSelectRoll: (id: string) => void;
 }
@@ -388,6 +395,27 @@ function buildProcessedRollCanvas(
   return canvas;
 }
 
+function buildPlainGallerySurfaceCanvas(
+  img: HTMLImageElement | null,
+  roll: RollGalleryItem,
+  widthM: number,
+  lengthM: number,
+): HTMLCanvasElement {
+  const crop = normalizeCropRect(roll.cropRect);
+  const pileDensity = clampNumber(roll.plainCarpetScale ?? 1, 0.25, 3);
+  const config = createDefaultPlainCarpetConfig({
+    rotationDeg: roll.orientationDeg,
+    pileDensity,
+    cropMargins: {
+      top: Math.min(0.45, Math.max(0, crop.y)),
+      left: Math.min(0.45, Math.max(0, crop.x)),
+      right: Math.min(0.45, Math.max(0, 1 - crop.x - crop.width)),
+      bottom: Math.min(0.45, Math.max(0, 1 - crop.y - crop.height)),
+    },
+  });
+  return buildPlainCarpetSurface(img, config, widthM, lengthM, 1024, 1024) ?? buildProcessedRollCanvas(img, roll);
+}
+
 function disposeMaterialTextures(mat: THREE.Material | THREE.Material[]): void {
   const list = Array.isArray(mat) ? mat : [mat];
   list.forEach((m) => {
@@ -414,7 +442,7 @@ function disposeObjectSubtree(root: THREE.Object3D): void {
 }
 
 export const RollGalleryCanvas3D = forwardRef<RollGalleryCanvasHandle, RollGalleryCanvas3DProps>(
-  function RollGalleryCanvas3D({ gallery, viewPreset, onSelectRoll }, ref) {
+  function RollGalleryCanvas3D({ gallery, catalog, viewPreset, onSelectRoll }, ref) {
     const containerRef = useRef<HTMLDivElement | null>(null);
     const mountRef = useRef<HTMLDivElement | null>(null);
     const [webglError, setWebglError] = useState<string | null>(null);
@@ -422,6 +450,8 @@ export const RollGalleryCanvas3D = forwardRef<RollGalleryCanvasHandle, RollGalle
 
     const galleryRef = useRef(gallery);
     galleryRef.current = gallery;
+    const catalogRef = useRef(catalog);
+    catalogRef.current = catalog;
     const viewPresetRef = useRef(viewPreset);
     viewPresetRef.current = viewPreset;
     const onSelectRollRef = useRef(onSelectRoll);
@@ -932,34 +962,45 @@ export const RollGalleryCanvas3D = forwardRef<RollGalleryCanvasHandle, RollGalle
         ): THREE.MeshStandardMaterial => {
           const activeRoll = gState.rolls.find((r) => r.id === gState.selectedRollId) ?? gState.rolls[0];
           if (gState.carpetFloorFromSelectedRoll && activeRoll) {
-            const texCanvas = buildProcessedRollCanvas(rawImg, activeRoll);
+            const plainFloor = isRollPlainCarpet(activeRoll, catalogRef.current);
+            const texCanvas = plainFloor
+              ? buildPlainGallerySurfaceCanvas(rawImg, activeRoll, SHOWROOM_FLOOR_WIDTH_M, SHOWROOM_FLOOR_DEPTH_M)
+              : buildProcessedRollCanvas(rawImg, activeRoll);
             const carpetTex = new THREE.CanvasTexture(texCanvas);
             carpetTex.colorSpace = THREE.SRGBColorSpace;
-            carpetTex.wrapS = THREE.RepeatWrapping;
-            carpetTex.wrapT = THREE.RepeatWrapping;
             carpetTex.anisotropy = maxAniso;
-
-            const uvFloor = computeShowroomFloorUvRepeat(
-              activeRoll,
-              SHOWROOM_FLOOR_WIDTH_M,
-              SHOWROOM_FLOOR_DEPTH_M,
-            );
-            carpetTex.repeat.set(uvFloor.repeatX, uvFloor.repeatY);
-            carpetTex.offset.set((1 - uvFloor.repeatX) * 0.5, (1 - uvFloor.repeatY) * 0.5);
 
             const floorBump = bumpTex.clone();
             floorBump.needsUpdate = true;
             floorBump.wrapS = THREE.RepeatWrapping;
             floorBump.wrapT = THREE.RepeatWrapping;
-            floorBump.repeat.set(
-              Math.min(180, Math.max(8, Math.round(uvFloor.repeatX * 3))),
-              Math.min(180, Math.max(8, Math.round(uvFloor.repeatY * 3))),
-            );
+
+            if (plainFloor) {
+              carpetTex.wrapS = THREE.ClampToEdgeWrapping;
+              carpetTex.wrapT = THREE.ClampToEdgeWrapping;
+              carpetTex.repeat.set(1, 1);
+              carpetTex.offset.set(0, 0);
+              floorBump.repeat.set(96, 72);
+            } else {
+              carpetTex.wrapS = THREE.RepeatWrapping;
+              carpetTex.wrapT = THREE.RepeatWrapping;
+              const uvFloor = computeShowroomFloorUvRepeat(
+                activeRoll,
+                SHOWROOM_FLOOR_WIDTH_M,
+                SHOWROOM_FLOOR_DEPTH_M,
+              );
+              carpetTex.repeat.set(uvFloor.repeatX, uvFloor.repeatY);
+              carpetTex.offset.set((1 - uvFloor.repeatX) * 0.5, (1 - uvFloor.repeatY) * 0.5);
+              floorBump.repeat.set(
+                Math.min(180, Math.max(8, Math.round(uvFloor.repeatX * 3))),
+                Math.min(180, Math.max(8, Math.round(uvFloor.repeatY * 3))),
+              );
+            }
 
             return new THREE.MeshStandardMaterial({
               map: carpetTex,
               bumpMap: floorBump,
-              bumpScale: 0.0045,
+              bumpScale: plainFloor ? 0.0035 : 0.0045,
               roughness: 0.9,
               metalness: 0.01,
               envMapIntensity: 0.28,
@@ -1214,21 +1255,35 @@ export const RollGalleryCanvas3D = forwardRef<RollGalleryCanvasHandle, RollGalle
           rollGroup.position.set(x, plinthH, 0);
 
           const rawImg = imageCache.get(roll.imageUrl) ?? null;
-          const texCanvas = buildProcessedRollCanvas(rawImg, roll);
+          const plainRoll = isRollPlainCarpet(roll, catalogRef.current);
+          const texCanvas = plainRoll
+            ? buildPlainGallerySurfaceCanvas(rawImg, roll, uv.circumferenceM, height)
+            : buildProcessedRollCanvas(rawImg, roll);
           const colorTex = new THREE.CanvasTexture(texCanvas);
           colorTex.colorSpace = THREE.SRGBColorSpace;
-          colorTex.wrapS = THREE.RepeatWrapping;
-          colorTex.wrapT = THREE.RepeatWrapping;
           colorTex.anisotropy = maxAniso;
-          // Pure cylindrical wrap without mirroring: seam sits at back via thetaStart = PI, pattern centered on +Z front
-          colorTex.repeat.set(uv.horizontalRepeats, uv.verticalRepeats);
-          colorTex.offset.set((1 - uv.horizontalRepeats) * 0.5, 0);
+          if (plainRoll) {
+            colorTex.wrapS = THREE.ClampToEdgeWrapping;
+            colorTex.wrapT = THREE.ClampToEdgeWrapping;
+            colorTex.repeat.set(1, 1);
+            colorTex.offset.set(0, 0);
+          } else {
+            colorTex.wrapS = THREE.RepeatWrapping;
+            colorTex.wrapT = THREE.RepeatWrapping;
+            // Pure cylindrical wrap without mirroring: seam sits at back via thetaStart = PI, pattern centered on +Z front
+            colorTex.repeat.set(uv.horizontalRepeats, uv.verticalRepeats);
+            colorTex.offset.set((1 - uv.horizontalRepeats) * 0.5, 0);
+          }
 
           const rollBump = bumpTex.clone();
           rollBump.needsUpdate = true;
           rollBump.wrapS = THREE.RepeatWrapping;
           rollBump.wrapT = THREE.RepeatWrapping;
-          rollBump.repeat.set(Math.max(6, Math.round(uv.horizontalRepeats * 10)), Math.max(6, Math.round(uv.verticalRepeats * 10)));
+          if (plainRoll) {
+            rollBump.repeat.set(18, Math.max(12, Math.round(height * 6)));
+          } else {
+            rollBump.repeat.set(Math.max(6, Math.round(uv.horizontalRepeats * 10)), Math.max(6, Math.round(uv.verticalRepeats * 10)));
+          }
 
           const outerGeo = new THREE.CylinderGeometry(radius, radius, height, 72, 1, true, Math.PI, Math.PI * 2);
           const outerMat = new THREE.MeshStandardMaterial({
@@ -1367,6 +1422,7 @@ export const RollGalleryCanvas3D = forwardRef<RollGalleryCanvasHandle, RollGalle
       gallery.showSideDecorRolls,
       gallery.neutralLighting,
       gallery.carpetFloorFromSelectedRoll,
+      catalog,
     ]);
 
     // Update camera when view preset, selected roll, or layout count/spacing changes

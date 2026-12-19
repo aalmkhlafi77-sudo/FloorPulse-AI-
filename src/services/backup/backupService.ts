@@ -20,6 +20,11 @@ import {
   MaterialLayerConfig,
   PieceStatus,
   PileDirection,
+  PlainCarpetColorFidelityMode,
+  PlainCarpetConfig,
+  PlainCarpetPileMode,
+  PlainCarpetStretchFit,
+  PlainCarpetStretchMode,
   Point2D,
   ProjectRecord,
   RollGalleryItem,
@@ -65,7 +70,28 @@ const VALID_PIECE_STATUSES: PieceStatus[] = [
 ];
 
 const VALID_PILE_DIRECTIONS: PileDirection[] = ['directional', 'bidirectional', 'free'];
-const VALID_LAYING_MODES: LayingMode[] = ['wall_to_wall', 'center_rug', 'mosque_rows', 'tiles_grid', 'blank'];
+const VALID_LAYING_MODES: LayingMode[] = [
+  'wall_to_wall',
+  'plain_carpet',
+  'center_rug',
+  'mosque_rows',
+  'tiles_grid',
+  'blank',
+];
+const VALID_PLAIN_STRETCH_MODES: PlainCarpetStretchMode[] = ['texture_preserving', 'direct_stretch'];
+const VALID_PLAIN_STRETCH_FITS: PlainCarpetStretchFit[] = ['cover', 'free'];
+const VALID_PLAIN_PILE_MODES: PlainCarpetPileMode[] = [
+  'longitudinal',
+  'transverse',
+  'rot90',
+  'rot180',
+  'rot270',
+  'free',
+];
+const VALID_PLAIN_COLOR_MODES: PlainCarpetColorFidelityMode[] = [
+  'original_color',
+  'realistic_lighting',
+];
 const VALID_FLOORING_SYSTEMS: FlooringSystem[] = ['roll', 'mosque', 'tiles', 'area_rug'];
 const VALID_TILE_PATTERNS: TilePattern[] = ['monolithic', 'quarter_turn', 'ashlar', 'brick', 'herringbone'];
 const VALID_RUG_SHAPES: AreaRugShape[] = ['rect', 'square', 'round', 'oval', 'runner', 'free_alpha'];
@@ -129,6 +155,119 @@ function isFiniteNumber(v: unknown): v is number {
 
 function isValidPoint(v: unknown): v is Point2D {
   return isObject(v) && isFiniteNumber(v.x) && isFiniteNumber(v.y);
+}
+
+function validatePlainCarpetConfig(raw: unknown): PlainCarpetConfig | null {
+  if (!isObject(raw)) return null;
+  if (!VALID_PLAIN_STRETCH_MODES.includes(raw.stretchMode as PlainCarpetStretchMode)) return null;
+  if (!VALID_PLAIN_STRETCH_FITS.includes(raw.stretchFit as PlainCarpetStretchFit)) return null;
+  if (!isFinitePositive(raw.scaleX) || raw.scaleX < 0.2 || raw.scaleX > 4) return null;
+  if (!isFinitePositive(raw.scaleY) || raw.scaleY < 0.2 || raw.scaleY > 4) return null;
+  if (!isFiniteNumber(raw.offsetX) || Math.abs(raw.offsetX) > 2) return null;
+  if (!isFiniteNumber(raw.offsetY) || Math.abs(raw.offsetY) > 2) return null;
+  if (!isFiniteNumber(raw.rotationDeg) || Math.abs(raw.rotationDeg) > 360) return null;
+  if (!VALID_PLAIN_PILE_MODES.includes(raw.pileMode as PlainCarpetPileMode)) return null;
+  if (!isFiniteNumber(raw.pileAngleDeg) || Math.abs(raw.pileAngleDeg) > 360) return null;
+  if (typeof raw.flipPileVisual !== 'boolean') return null;
+  if (!isFiniteNumber(raw.directionalSheen) || raw.directionalSheen < 0 || raw.directionalSheen > 1) return null;
+  if (!isFinitePositive(raw.pileDensity) || raw.pileDensity < 0.2 || raw.pileDensity > 4) return null;
+  if (!VALID_PLAIN_COLOR_MODES.includes(raw.colorFidelityMode as PlainCarpetColorFidelityMode)) return null;
+  if (typeof raw.disableExtractedLighting !== 'boolean') return null;
+  if (!isFinitePositive(raw.brightness) || raw.brightness < 0.2 || raw.brightness > 2.5) return null;
+  if (!isFinitePositive(raw.contrast) || raw.contrast < 0.2 || raw.contrast > 2.5) return null;
+  if (!isFiniteNumber(raw.saturation) || raw.saturation < 0 || raw.saturation > 2.5) return null;
+  if (!isFiniteNumber(raw.softness) || raw.softness < 0 || raw.softness > 1.5) return null;
+  if (!isFiniteNumber(raw.detailClarity) || raw.detailClarity < 0 || raw.detailClarity > 2.5) return null;
+  if (!isFiniteNumber(raw.shadowStrength) || raw.shadowStrength < 0 || raw.shadowStrength > 1) return null;
+  if (!isObject(raw.cropMargins)) return null;
+  const cm = raw.cropMargins as Record<string, unknown>;
+  if (
+    !isFiniteNumber(cm.top) || cm.top < 0 || cm.top > 0.45 ||
+    !isFiniteNumber(cm.right) || cm.right < 0 || cm.right > 0.45 ||
+    !isFiniteNumber(cm.bottom) || cm.bottom < 0 || cm.bottom > 0.45 ||
+    !isFiniteNumber(cm.left) || cm.left < 0 || cm.left > 0.45
+  ) {
+    return null;
+  }
+
+  const out: PlainCarpetConfig = {
+    stretchMode: raw.stretchMode as PlainCarpetStretchMode,
+    stretchFit: raw.stretchFit as PlainCarpetStretchFit,
+    scaleX: raw.scaleX,
+    scaleY: raw.scaleY,
+    offsetX: raw.offsetX,
+    offsetY: raw.offsetY,
+    rotationDeg: raw.rotationDeg,
+    pileMode: raw.pileMode as PlainCarpetPileMode,
+    pileAngleDeg: raw.pileAngleDeg,
+    flipPileVisual: raw.flipPileVisual,
+    directionalSheen: raw.directionalSheen,
+    pileDensity: raw.pileDensity,
+    colorFidelityMode: raw.colorFidelityMode as PlainCarpetColorFidelityMode,
+    disableExtractedLighting: raw.disableExtractedLighting,
+    brightness: raw.brightness,
+    contrast: raw.contrast,
+    saturation: raw.saturation,
+    softness: raw.softness,
+    detailClarity: raw.detailClarity,
+    shadowStrength: raw.shadowStrength,
+    cropMargins: { top: cm.top, right: cm.right, bottom: cm.bottom, left: cm.left },
+  };
+  if (raw.rectifyQuad !== undefined) {
+    if (!Array.isArray(raw.rectifyQuad) || raw.rectifyQuad.length !== 4 || !raw.rectifyQuad.every(isValidPoint)) {
+      return null;
+    }
+    out.rectifyQuad = raw.rectifyQuad.map((p) => ({ x: p.x, y: p.y })) as [Point2D, Point2D, Point2D, Point2D];
+  }
+  if (raw.sku !== undefined) {
+    if (!isSafeString(raw.sku, 80)) return null;
+    out.sku = raw.sku;
+  }
+  if (raw.colorCode !== undefined) {
+    if (!isSafeString(raw.colorCode, 80)) return null;
+    out.colorCode = raw.colorCode;
+  }
+  if (raw.yarnType !== undefined) {
+    if (!isSafeString(raw.yarnType, 120)) return null;
+    out.yarnType = raw.yarnType;
+  }
+  if (raw.pileType !== undefined) {
+    if (!isSafeString(raw.pileType, 120)) return null;
+    out.pileType = raw.pileType;
+  }
+  if (raw.pileHeightMm !== undefined) {
+    if (!isFiniteNonNegative(raw.pileHeightMm) || raw.pileHeightMm > 80) return null;
+    out.pileHeightMm = raw.pileHeightMm;
+  }
+  if (raw.totalThicknessMm !== undefined) {
+    if (!isFiniteNonNegative(raw.totalThicknessMm) || raw.totalThicknessMm > 100) return null;
+    out.totalThicknessMm = raw.totalThicknessMm;
+  }
+  if (raw.rollWidthM !== undefined) {
+    if (!isFinitePositive(raw.rollWidthM)) return null;
+    out.rollWidthM = raw.rollWidthM;
+  }
+  if (raw.rollLengthM !== undefined) {
+    if (!isFinitePositive(raw.rollLengthM)) return null;
+    out.rollLengthM = raw.rollLengthM;
+  }
+  if (raw.pricePerM2 !== undefined) {
+    if (!isFiniteNonNegative(raw.pricePerM2)) return null;
+    out.pricePerM2 = raw.pricePerM2;
+  }
+  if (raw.installPricePerM2 !== undefined) {
+    if (!isFiniteNonNegative(raw.installPricePerM2)) return null;
+    out.installPricePerM2 = raw.installPricePerM2;
+  }
+  if (raw.underlayPricePerM2 !== undefined) {
+    if (!isFiniteNonNegative(raw.underlayPricePerM2)) return null;
+    out.underlayPricePerM2 = raw.underlayPricePerM2;
+  }
+  if (raw.notes !== undefined) {
+    if (!isSafeString(raw.notes, 600)) return null;
+    out.notes = raw.notes;
+  }
+  return out;
 }
 
 function validateMaterialLayerObj(raw: unknown): MaterialLayerConfig | null {
@@ -224,6 +363,11 @@ function validateMaterialLayerObj(raw: unknown): MaterialLayerConfig | null {
   if (raw.rugPiecePrice !== undefined) {
     if (!isFiniteNonNegative(raw.rugPiecePrice)) return null;
     layer.rugPiecePrice = raw.rugPiecePrice;
+  }
+  if (raw.plainCarpet !== undefined) {
+    const validPlain = validatePlainCarpetConfig(raw.plainCarpet);
+    if (!validPlain) return null;
+    layer.plainCarpet = validPlain;
   }
   return layer;
 }
@@ -432,6 +576,113 @@ function validateAreaRugHallConfig(raw: unknown): AreaRugHallConfig | null {
     if (!isSafeString(raw.altName, 200)) return null;
     hall.altName = raw.altName;
   }
+  if (raw.hallCustomized !== undefined) {
+    if (typeof raw.hallCustomized !== 'boolean') return null;
+    hall.hallCustomized = raw.hallCustomized;
+  }
+  if (raw.inheritedFromRugId !== undefined) {
+    if (raw.inheritedFromRugId !== null && (!isSafeString(raw.inheritedFromRugId, 120) || !raw.inheritedFromRugId)) {
+      return null;
+    }
+    hall.inheritedFromRugId = raw.inheritedFromRugId;
+  }
+  if (raw.inheritedShape !== undefined) {
+    if (!VALID_RUG_SHAPES.includes(raw.inheritedShape as AreaRugShape)) return null;
+    hall.inheritedShape = raw.inheritedShape as AreaRugShape;
+  }
+  if (raw.inheritedAspectLocked !== undefined) {
+    if (typeof raw.inheritedAspectLocked !== 'boolean') return null;
+    hall.inheritedAspectLocked = raw.inheritedAspectLocked;
+  }
+  if (raw.inheritedCatalogItemId !== undefined) {
+    if (raw.inheritedCatalogItemId !== null && (!isSafeString(raw.inheritedCatalogItemId, 120) || !raw.inheritedCatalogItemId)) {
+      return null;
+    }
+    hall.inheritedCatalogItemId = raw.inheritedCatalogItemId;
+  }
+  if (raw.inheritedTextureUrl !== undefined) {
+    if (!isAllowedImageSource(raw.inheritedTextureUrl, { allowEmpty: true })) return null;
+    hall.inheritedTextureUrl = raw.inheritedTextureUrl;
+  }
+  if (raw.inheritedName !== undefined) {
+    if (!isSafeString(raw.inheritedName, 200)) return null;
+    hall.inheritedName = raw.inheritedName;
+  }
+  if (raw.inheritedSku !== undefined) {
+    if (!isSafeString(raw.inheritedSku, 80)) return null;
+    hall.inheritedSku = raw.inheritedSku;
+  }
+  if (raw.inheritedNaturalWidthPx !== undefined) {
+    if (!isFinitePositive(raw.inheritedNaturalWidthPx)) return null;
+    hall.inheritedNaturalWidthPx = raw.inheritedNaturalWidthPx;
+  }
+  if (raw.inheritedNaturalHeightPx !== undefined) {
+    if (!isFinitePositive(raw.inheritedNaturalHeightPx)) return null;
+    hall.inheritedNaturalHeightPx = raw.inheritedNaturalHeightPx;
+  }
+  if (raw.inheritedRectifyQuad !== undefined) {
+    if (!Array.isArray(raw.inheritedRectifyQuad) || raw.inheritedRectifyQuad.length !== 4 || !raw.inheritedRectifyQuad.every(isValidPoint)) {
+      return null;
+    }
+    hall.inheritedRectifyQuad = raw.inheritedRectifyQuad.map((p) => ({ x: p.x, y: p.y })) as [Point2D, Point2D, Point2D, Point2D];
+  }
+  if (raw.inheritedCropMargins !== undefined) {
+    if (!isObject(raw.inheritedCropMargins)) return null;
+    const cm = raw.inheritedCropMargins as Record<string, unknown>;
+    if (
+      !isFiniteNumber(cm.top) || cm.top < 0 || cm.top > 0.45 ||
+      !isFiniteNumber(cm.right) || cm.right < 0 || cm.right > 0.45 ||
+      !isFiniteNumber(cm.bottom) || cm.bottom < 0 || cm.bottom > 0.45 ||
+      !isFiniteNumber(cm.left) || cm.left < 0 || cm.left > 0.45
+    ) {
+      return null;
+    }
+    hall.inheritedCropMargins = { top: cm.top, right: cm.right, bottom: cm.bottom, left: cm.left };
+  }
+  if (raw.inheritedPricingMode !== undefined) {
+    if (!VALID_RUG_PRICING_MODES.includes(raw.inheritedPricingMode as RugPricingMode)) return null;
+    hall.inheritedPricingMode = raw.inheritedPricingMode as RugPricingMode;
+  }
+  if (raw.inheritedPricePerM2 !== undefined) {
+    if (!isFiniteNonNegative(raw.inheritedPricePerM2)) return null;
+    hall.inheritedPricePerM2 = raw.inheritedPricePerM2;
+  }
+  if (raw.inheritedPiecePrice !== undefined) {
+    if (!isFiniteNonNegative(raw.inheritedPiecePrice)) return null;
+    hall.inheritedPiecePrice = raw.inheritedPiecePrice;
+  }
+  if (raw.inheritedFinishingType !== undefined) {
+    if (!VALID_RUG_FINISHINGS.includes(raw.inheritedFinishingType as RugFinishingType)) return null;
+    hall.inheritedFinishingType = raw.inheritedFinishingType as RugFinishingType;
+  }
+  if (raw.inheritedThicknessMm !== undefined) {
+    if (!isFiniteNonNegative(raw.inheritedThicknessMm) || raw.inheritedThicknessMm > 80) return null;
+    hall.inheritedThicknessMm = raw.inheritedThicknessMm;
+  }
+  if (raw.inheritedShadowIntensity !== undefined) {
+    if (!isFiniteNumber(raw.inheritedShadowIntensity) || raw.inheritedShadowIntensity < 0 || raw.inheritedShadowIntensity > 1) return null;
+    hall.inheritedShadowIntensity = raw.inheritedShadowIntensity;
+  }
+  if (raw.inheritedShadowSoftness !== undefined) {
+    if (!isFiniteNumber(raw.inheritedShadowSoftness) || raw.inheritedShadowSoftness < 0 || raw.inheritedShadowSoftness > 1) return null;
+    hall.inheritedShadowSoftness = raw.inheritedShadowSoftness;
+  }
+  if (raw.inheritedPileSheen !== undefined) {
+    if (!isFiniteNumber(raw.inheritedPileSheen) || raw.inheritedPileSheen < 0 || raw.inheritedPileSheen > 1) return null;
+    hall.inheritedPileSheen = raw.inheritedPileSheen;
+  }
+  if (raw.inheritedFringeEnabled !== undefined) {
+    if (typeof raw.inheritedFringeEnabled !== 'boolean') return null;
+    hall.inheritedFringeEnabled = raw.inheritedFringeEnabled;
+  }
+  if (raw.inheritedNeutralColorPreview !== undefined) {
+    if (typeof raw.inheritedNeutralColorPreview !== 'boolean') return null;
+    hall.inheritedNeutralColorPreview = raw.inheritedNeutralColorPreview;
+  }
+  if (raw.inheritedBlendWithRoomLighting !== undefined) {
+    if (!isFiniteNumber(raw.inheritedBlendWithRoomLighting) || raw.inheritedBlendWithRoomLighting < 0 || raw.inheritedBlendWithRoomLighting > 1) return null;
+    hall.inheritedBlendWithRoomLighting = raw.inheritedBlendWithRoomLighting;
+  }
 
   return hall;
 }
@@ -580,6 +831,13 @@ export function validateStudioState(raw: unknown): StudioState | null {
     areaRugLayout = validAreaRug;
   }
 
+  let areaRugLayoutB: AreaRugLayoutState | undefined;
+  if (raw.areaRugLayoutB !== undefined) {
+    const validAreaRugB = validateAreaRugLayoutState(raw.areaRugLayoutB);
+    if (!validAreaRugB) return null;
+    areaRugLayoutB = validAreaRugB;
+  }
+
   const normalized: StudioState = {
     sceneId: raw.sceneId,
     roomShape,
@@ -596,6 +854,7 @@ export function validateStudioState(raw: unknown): StudioState | null {
     layerA,
     layerB,
     ...(areaRugLayout ? { areaRugLayout } : {}),
+    ...(areaRugLayoutB ? { areaRugLayoutB } : {}),
     props,
     selectedPropId,
     updatedAt: raw.updatedAt,
@@ -738,6 +997,10 @@ export function validateRoomObj(raw: unknown): RoomInput | null {
     if (typeof raw.allowSeams !== 'boolean') return null;
     room.allowSeams = raw.allowSeams;
   }
+  if (raw.isPlainCarpet !== undefined) {
+    if (typeof raw.isPlainCarpet !== 'boolean') return null;
+    room.isPlainCarpet = raw.isPlainCarpet;
+  }
   if (raw.pricingMode !== undefined) {
     if (!VALID_RUG_PRICING_MODES.includes(raw.pricingMode as RugPricingMode)) return null;
     room.pricingMode = raw.pricingMode as RugPricingMode;
@@ -821,9 +1084,11 @@ export function validateCatalogObj(raw: unknown): CatalogItem | null {
       ? 'فينيل'
       : catStr.includes('عشب')
         ? 'عشب صناعي'
-        : catStr.includes('موكيت')
-          ? 'موكيت'
-          : 'سجاد';
+        : catStr === 'موكيت سادة' || catStr.includes('سادة')
+          ? 'موكيت سادة'
+          : catStr.includes('موكيت')
+            ? 'موكيت'
+            : 'سجاد';
 
   const item: CatalogItem = {
     id,
@@ -900,6 +1165,38 @@ export function validateCatalogObj(raw: unknown): CatalogItem | null {
   if (raw.defaultRugShape !== undefined) {
     if (!VALID_RUG_SHAPES.includes(raw.defaultRugShape as AreaRugShape)) return null;
     item.defaultRugShape = raw.defaultRugShape as AreaRugShape;
+  }
+  if (raw.isPlainCarpet !== undefined) {
+    if (typeof raw.isPlainCarpet !== 'boolean') return null;
+    item.isPlainCarpet = raw.isPlainCarpet;
+  }
+  if (raw.colorCode !== undefined) {
+    if (!isSafeString(raw.colorCode, 80)) return null;
+    item.colorCode = raw.colorCode;
+  }
+  if (raw.yarnType !== undefined) {
+    if (!isSafeString(raw.yarnType, 120)) return null;
+    item.yarnType = raw.yarnType;
+  }
+  if (raw.pileType !== undefined) {
+    if (!isSafeString(raw.pileType, 120)) return null;
+    item.pileType = raw.pileType;
+  }
+  if (raw.pileHeightMm !== undefined) {
+    if (!isFiniteNonNegative(raw.pileHeightMm) || raw.pileHeightMm > 80) return null;
+    item.pileHeightMm = raw.pileHeightMm;
+  }
+  if (raw.totalThicknessMm !== undefined) {
+    if (!isFiniteNonNegative(raw.totalThicknessMm) || raw.totalThicknessMm > 100) return null;
+    item.totalThicknessMm = raw.totalThicknessMm;
+  }
+  if (raw.installPricePerM2 !== undefined) {
+    if (!isFiniteNonNegative(raw.installPricePerM2)) return null;
+    item.installPricePerM2 = raw.installPricePerM2;
+  }
+  if (raw.underlayPricePerM2 !== undefined) {
+    if (!isFiniteNonNegative(raw.underlayPricePerM2)) return null;
+    item.underlayPricePerM2 = raw.underlayPricePerM2;
   }
   return item;
 }
@@ -1002,6 +1299,14 @@ function validateRollGalleryItem(raw: unknown): RollGalleryItem | null {
     cropRect = validatedCrop;
   }
 
+  if (raw.isPlainCarpet !== undefined && typeof raw.isPlainCarpet !== 'boolean') return null;
+  if (
+    raw.plainCarpetScale !== undefined &&
+    (!isFinitePositive(raw.plainCarpetScale) || raw.plainCarpetScale < 0.25 || raw.plainCarpetScale > 4)
+  ) {
+    return null;
+  }
+
   return {
     id: raw.id,
     name: raw.name,
@@ -1018,6 +1323,8 @@ function validateRollGalleryItem(raw: unknown): RollGalleryItem | null {
     wrapStartAngleDeg: raw.wrapStartAngleDeg,
     isSeamless: raw.isSeamless,
     ...(cropRect ? { cropRect } : {}),
+    ...(raw.isPlainCarpet !== undefined ? { isPlainCarpet: raw.isPlainCarpet } : {}),
+    ...(raw.plainCarpetScale !== undefined ? { plainCarpetScale: raw.plainCarpetScale } : {}),
   };
 }
 
@@ -1206,6 +1513,13 @@ export function validateProjectObj(raw: unknown): ProjectRecord | null {
     return null;
   }
 
+  if (cfg.isPlainCarpetMode !== undefined && typeof cfg.isPlainCarpetMode !== 'boolean') {
+    return null;
+  }
+  if (cfg.unifyPileDirection !== undefined && typeof cfg.unifyPileDirection !== 'boolean') {
+    return null;
+  }
+
   return {
     id,
     name,
@@ -1250,6 +1564,8 @@ export function validateProjectObj(raw: unknown): ProjectRecord | null {
       ...(cfg.skirtingRatePerM !== undefined ? { skirtingRatePerM: cfg.skirtingRatePerM } : {}),
       ...(cfg.removalRatePerM2 !== undefined ? { removalRatePerM2: cfg.removalRatePerM2 } : {}),
       ...(cfg.adhesiveRatePerM2 !== undefined ? { adhesiveRatePerM2: cfg.adhesiveRatePerM2 } : {}),
+      ...(typeof cfg.isPlainCarpetMode === 'boolean' ? { isPlainCarpetMode: cfg.isPlainCarpetMode } : {}),
+      ...(typeof cfg.unifyPileDirection === 'boolean' ? { unifyPileDirection: cfg.unifyPileDirection } : {}),
     },
     rooms,
     pieceStatuses,

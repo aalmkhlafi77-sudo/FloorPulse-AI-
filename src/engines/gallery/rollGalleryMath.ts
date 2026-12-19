@@ -1,4 +1,5 @@
 import {
+  CatalogItem,
   GalleryCropRect,
   GalleryPatternOrientation,
   GalleryTemplate,
@@ -290,6 +291,23 @@ export interface RollMaterialSourceInput {
   naturalHeight?: number;
   documentedRepeatM?: number;
   heightM?: number;
+  isPlainCarpet?: boolean;
+  plainCarpetScale?: number;
+}
+
+/** Checks whether a gallery roll is a plain carpet roll (explicitly or via linked catalog item). */
+export function isRollPlainCarpet(
+  roll: Pick<RollGalleryItem, 'isPlainCarpet' | 'catalogItemId'>,
+  catalog?: Pick<CatalogItem, 'id' | 'category' | 'isPlainCarpet'>[],
+): boolean {
+  if (roll.isPlainCarpet !== undefined) return Boolean(roll.isPlainCarpet);
+  if (roll.catalogItemId && catalog && catalog.length > 0) {
+    const linked = catalog.find((c) => c.id === roll.catalogItemId);
+    if (linked) {
+      return linked.category === 'موكيت سادة' || Boolean(linked.isPlainCarpet);
+    }
+  }
+  return false;
 }
 
 /**
@@ -331,6 +349,13 @@ export function applyMaterialSourceToRoll(
     GALLERY_LIMITS.MAX_REPEAT_COUNT,
   );
 
+  const nextPlainCarpet =
+    source.isPlainCarpet !== undefined ? source.isPlainCarpet : roll.isPlainCarpet;
+  const nextPlainScale =
+    source.plainCarpetScale !== undefined
+      ? clampNumber(source.plainCarpetScale, 0.25, 4)
+      : roll.plainCarpetScale;
+
   const { cropRect: _droppedCrop, ...rollWithoutCrop } = roll;
   return {
     ...rollWithoutCrop,
@@ -342,6 +367,8 @@ export function applyMaterialSourceToRoll(
     repeatLengthCm: round2Gallery(baseLengthCm),
     repeatCountVertical: round2Gallery(nextCount),
     aspectLocked: true,
+    ...(nextPlainCarpet !== undefined ? { isPlainCarpet: nextPlainCarpet } : {}),
+    ...(nextPlainScale !== undefined ? { plainCarpetScale: round2Gallery(nextPlainScale) } : {}),
   };
 }
 
@@ -487,6 +514,10 @@ export function createRollGalleryItem(
     wrapStartAngleDeg: overrides.wrapStartAngleDeg ?? 0,
     isSeamless: overrides.isSeamless ?? true,
     ...(overrides.cropRect ? { cropRect: normalizeCropRect(overrides.cropRect) } : {}),
+    ...(overrides.isPlainCarpet !== undefined ? { isPlainCarpet: overrides.isPlainCarpet } : {}),
+    ...(overrides.plainCarpetScale !== undefined
+      ? { plainCarpetScale: round2Gallery(clampNumber(overrides.plainCarpetScale, 0.25, 4)) }
+      : {}),
   };
 }
 

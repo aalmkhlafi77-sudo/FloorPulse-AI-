@@ -14,6 +14,9 @@ import {
   drawAreaRugEditingOverlays,
   drawAreaRugPerspectiveLayer,
 } from '../areaRug/rugRenderer';
+import { resolveEffectiveAreaRugLayout } from '../areaRug/rugPlacement';
+import { resolveEffectiveStudioSide } from '../studio/studioSide';
+import { drawPlainCarpetPerspectiveLayer } from './plainCarpetRenderer';
 
 export interface RenderResources {
   sceneImage: HTMLImageElement | null;
@@ -762,7 +765,19 @@ export function renderStudioCanvas(
 
     const drawSideFloor = (side: 'A' | 'B') => {
       const layer = side === 'A' ? state.layerA : state.layerB;
-      if (layer.layingMode === 'center_rug' && !state.areaRugLayout?.legacyRepeatMode) {
+      const sideTex = side === 'A' ? resources.textureA : resources.textureB;
+      if (layer.layingMode === 'plain_carpet') {
+        drawPlainCarpetPerspectiveLayer(
+          ctx,
+          sideTex,
+          layer,
+          state.floorPoly,
+          state.perspectiveQuad,
+          state.roomLengthM,
+          state.roomWidthM,
+          resources.sceneImage,
+        );
+      } else if (layer.layingMode === 'center_rug' && !resolveEffectiveAreaRugLayout(state, side).legacyRepeatMode) {
         drawAreaRugPerspectiveLayer(ctx, state, side, layer, resources, {
           cleanExport: options.cleanExport,
           activeTool: options.activeTool,
@@ -773,7 +788,7 @@ export function renderStudioCanvas(
       } else {
         drawPerspectiveLayer(
           ctx,
-          side === 'A' ? resources.textureA : resources.textureB,
+          sideTex,
           layer,
           state.floorPoly,
           state.perspectiveQuad,
@@ -813,7 +828,7 @@ export function renderStudioCanvas(
         zoom: options.zoom,
         selectedRugId: options.rugSelectedId,
         hoveredHandle: options.rugHoveredHandle,
-      });
+      }, 'A');
     } else if (side === 'B') {
       drawAreaRugEditingOverlays(ctx, state, state.layerB, {
         cleanExport: options.cleanExport,
@@ -821,7 +836,7 @@ export function renderStudioCanvas(
         zoom: options.zoom,
         selectedRugId: options.rugSelectedId,
         hoveredHandle: options.rugHoveredHandle,
-      });
+      }, 'B');
     }
     ctx.restore();
   };
@@ -839,7 +854,19 @@ export function renderStudioCanvas(
       ctx.translate(-SCENE_CANVAS_WIDTH / 2, -SCENE_CANVAS_HEIGHT / 2);
       drawBackgroundScene(ctx, resources.sceneImage);
       const sideLayer = side === 'A' ? state.layerA : state.layerB;
-      if (sideLayer.layingMode === 'center_rug' && !state.areaRugLayout?.legacyRepeatMode) {
+      const sideTex = side === 'A' ? resources.textureA : resources.textureB;
+      if (sideLayer.layingMode === 'plain_carpet') {
+        drawPlainCarpetPerspectiveLayer(
+          ctx,
+          sideTex,
+          sideLayer,
+          state.floorPoly,
+          state.perspectiveQuad,
+          state.roomLengthM,
+          state.roomWidthM,
+          resources.sceneImage,
+        );
+      } else if (sideLayer.layingMode === 'center_rug' && !resolveEffectiveAreaRugLayout(state, side).legacyRepeatMode) {
         drawAreaRugPerspectiveLayer(ctx, state, side, sideLayer, resources, {
           cleanExport: true,
           activeTool: options.activeTool,
@@ -848,7 +875,7 @@ export function renderStudioCanvas(
       } else {
         drawPerspectiveLayer(
           ctx,
-          side === 'A' ? resources.textureA : resources.textureB,
+          sideTex,
           sideLayer,
           state.floorPoly,
           state.perspectiveQuad,
@@ -881,7 +908,7 @@ export function renderStudioCanvas(
     ctx.lineTo(halfW, cssH);
     ctx.stroke();
   } else if (state.compareMode === 'single' || options.cleanExport) {
-    renderSceneContent('A');
+    renderSceneContent(resolveEffectiveStudioSide(state));
   } else {
     // Exact SCREEN-SPACE clipping for before_after & two_models
     const splitX = Math.max(0, Math.min(cssW, state.splitRatio * cssW));

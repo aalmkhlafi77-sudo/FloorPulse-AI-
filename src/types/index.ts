@@ -9,7 +9,7 @@ export type AppPage =
   | 'schedule'
   | 'settings';
 
-export type MaterialCategory = 'سجاد' | 'موكيت' | 'باركيه' | 'فينيل' | 'عشب صناعي';
+export type MaterialCategory = 'سجاد' | 'موكيت' | 'موكيت سادة' | 'باركيه' | 'فينيل' | 'عشب صناعي';
 
 export type PileDirection = 'directional' | 'bidirectional' | 'free';
 
@@ -37,7 +37,27 @@ export type AreaRugPerspectiveMode = 'floor_aligned' | 'free_quad';
 
 export type RugFinishingType = 'none' | 'overlock' | 'binding' | 'fringe';
 
-export type LayingMode = 'wall_to_wall' | 'center_rug' | 'mosque_rows' | 'tiles_grid' | 'blank';
+export type LayingMode =
+  | 'wall_to_wall'
+  | 'plain_carpet'
+  | 'center_rug'
+  | 'mosque_rows'
+  | 'tiles_grid'
+  | 'blank';
+
+export type PlainCarpetStretchMode = 'texture_preserving' | 'direct_stretch';
+
+export type PlainCarpetStretchFit = 'cover' | 'free';
+
+export type PlainCarpetPileMode =
+  | 'longitudinal'
+  | 'transverse'
+  | 'rot90'
+  | 'rot180'
+  | 'rot270'
+  | 'free';
+
+export type PlainCarpetColorFidelityMode = 'original_color' | 'realistic_lighting';
 
 export type CompareMode = 'before_after' | 'two_models' | 'side_by_side' | 'single';
 
@@ -138,6 +158,14 @@ export interface CatalogItem {
   defaultTilePattern?: TilePattern;
   defaultRowWidthM?: number;
   defaultFinishingRatePerM?: number;
+  isPlainCarpet?: boolean;
+  colorCode?: string;
+  yarnType?: string;
+  pileType?: string;
+  pileHeightMm?: number;
+  totalThicknessMm?: number;
+  installPricePerM2?: number;
+  underlayPricePerM2?: number;
   isSeed?: boolean;
   createdAt: string;
 }
@@ -223,6 +251,29 @@ export interface AreaRugHallConfig {
   altTextureUrl?: string;
   altName?: string;
   exclusionZones: AreaRugExclusionZone[];
+  hallCustomized?: boolean;
+  inheritedFromRugId?: string | null;
+  inheritedShape?: AreaRugShape;
+  inheritedAspectLocked?: boolean;
+  inheritedCatalogItemId?: string | null;
+  inheritedTextureUrl?: string;
+  inheritedName?: string;
+  inheritedSku?: string;
+  inheritedNaturalWidthPx?: number;
+  inheritedNaturalHeightPx?: number;
+  inheritedRectifyQuad?: [Point2D, Point2D, Point2D, Point2D];
+  inheritedCropMargins?: AreaRugCropMargins;
+  inheritedPricingMode?: RugPricingMode;
+  inheritedPricePerM2?: number;
+  inheritedPiecePrice?: number;
+  inheritedFinishingType?: RugFinishingType;
+  inheritedThicknessMm?: number;
+  inheritedShadowIntensity?: number;
+  inheritedShadowSoftness?: number;
+  inheritedPileSheen?: number;
+  inheritedFringeEnabled?: boolean;
+  inheritedNeutralColorPreview?: boolean;
+  inheritedBlendWithRoomLighting?: number;
 }
 
 export interface AreaRugLayoutState {
@@ -234,6 +285,43 @@ export interface AreaRugLayoutState {
   showBlueprintDimensions: boolean;
   rugs: StudioAreaRugItem[];
   hallConfig: AreaRugHallConfig;
+}
+
+export interface PlainCarpetConfig {
+  stretchMode: PlainCarpetStretchMode;
+  stretchFit: PlainCarpetStretchFit;
+  scaleX: number;
+  scaleY: number;
+  offsetX: number;
+  offsetY: number;
+  rotationDeg: number;
+  pileMode: PlainCarpetPileMode;
+  pileAngleDeg: number;
+  flipPileVisual: boolean;
+  directionalSheen: number;
+  pileDensity: number;
+  colorFidelityMode: PlainCarpetColorFidelityMode;
+  disableExtractedLighting: boolean;
+  brightness: number;
+  contrast: number;
+  saturation: number;
+  softness: number;
+  detailClarity: number;
+  shadowStrength: number;
+  cropMargins: AreaRugCropMargins;
+  rectifyQuad?: [Point2D, Point2D, Point2D, Point2D];
+  sku?: string;
+  colorCode?: string;
+  yarnType?: string;
+  pileType?: string;
+  pileHeightMm?: number;
+  totalThicknessMm?: number;
+  rollWidthM?: number;
+  rollLengthM?: number;
+  pricePerM2?: number;
+  installPricePerM2?: number;
+  underlayPricePerM2?: number;
+  notes?: string;
 }
 
 export interface MaterialLayerConfig {
@@ -268,6 +356,7 @@ export interface MaterialLayerConfig {
   shadowStrength: number;
   layingMode: LayingMode;
   rugMarginRatio: number;
+  plainCarpet?: PlainCarpetConfig;
 }
 
 export interface StudioState {
@@ -287,6 +376,7 @@ export interface StudioState {
   layerA: MaterialLayerConfig;
   layerB: MaterialLayerConfig;
   areaRugLayout?: AreaRugLayoutState;
+  areaRugLayoutB?: AreaRugLayoutState;
   props: StudioProp[];
   selectedPropId: string | null;
   updatedAt: string;
@@ -308,6 +398,7 @@ export interface StudioHistorySnapshot {
   layerA: MaterialLayerConfig;
   layerB: MaterialLayerConfig;
   areaRugLayout?: AreaRugLayoutState;
+  areaRugLayoutB?: AreaRugLayoutState;
   props: StudioProp[];
 }
 
@@ -348,6 +439,7 @@ export interface RoomInput {
   lotNumber?: string;
   allowAutoRotate?: boolean;
   allowSeams?: boolean;
+  isPlainCarpet?: boolean;
   sourceSceneId?: string;
   status: PieceStatus;
 }
@@ -531,6 +623,8 @@ export interface ProjectConfig {
   skirtingRatePerM?: number;
   removalRatePerM2?: number;
   adhesiveRatePerM2?: number;
+  isPlainCarpetMode?: boolean;
+  unifyPileDirection?: boolean;
 }
 
 export interface ProjectRecord {
@@ -598,6 +692,8 @@ export interface RollGalleryItem {
   wrapStartAngleDeg: number;
   isSeamless: boolean;
   cropRect?: GalleryCropRect;
+  isPlainCarpet?: boolean;
+  plainCarpetScale?: number;
 }
 
 export interface RollGalleryState {
