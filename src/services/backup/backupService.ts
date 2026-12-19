@@ -28,6 +28,7 @@ import {
   validateRollConfig,
   validateRoomInput,
 } from '../../engines/cutting/cuttingEngine';
+import { isSimplePolygon, isValidQuad } from '../../engines/visualization/homography';
 import { idbSetBatch, STORAGE_KEYS } from '../storage/indexedDb';
 import {
   estimateUtf8Bytes,
@@ -138,13 +139,34 @@ function validateMaterialLayerObj(raw: unknown): MaterialLayerConfig | null {
     layingMode: raw.layingMode as LayingMode,
     rugMarginRatio: raw.rugMarginRatio,
   };
-  if (isFinitePositive(raw.tileWidthM)) layer.tileWidthM = raw.tileWidthM;
-  if (VALID_TILE_PATTERNS.includes(raw.tilePattern as TilePattern)) layer.tilePattern = raw.tilePattern as TilePattern;
-  if (isFinitePositive(raw.mosqueRowWidthM)) layer.mosqueRowWidthM = raw.mosqueRowWidthM;
-  if (isFiniteNumber(raw.qiblaAngleDeg) && Math.abs(raw.qiblaAngleDeg) <= 90) layer.qiblaAngleDeg = raw.qiblaAngleDeg;
-  if (isFinitePositive(raw.rugLengthM)) layer.rugLengthM = raw.rugLengthM;
-  if (isFinitePositive(raw.rugWidthM)) layer.rugWidthM = raw.rugWidthM;
-  if (VALID_RUG_SHAPES.includes(raw.rugShape as AreaRugShape)) layer.rugShape = raw.rugShape as AreaRugShape;
+  if (raw.tileWidthM !== undefined) {
+    if (!isFinitePositive(raw.tileWidthM)) return null;
+    layer.tileWidthM = raw.tileWidthM;
+  }
+  if (raw.tilePattern !== undefined) {
+    if (!VALID_TILE_PATTERNS.includes(raw.tilePattern as TilePattern)) return null;
+    layer.tilePattern = raw.tilePattern as TilePattern;
+  }
+  if (raw.mosqueRowWidthM !== undefined) {
+    if (!isFinitePositive(raw.mosqueRowWidthM) || raw.mosqueRowWidthM < 0.9 || raw.mosqueRowWidthM > 2.0) return null;
+    layer.mosqueRowWidthM = raw.mosqueRowWidthM;
+  }
+  if (raw.qiblaAngleDeg !== undefined) {
+    if (!isFiniteNumber(raw.qiblaAngleDeg) || Math.abs(raw.qiblaAngleDeg) > 90) return null;
+    layer.qiblaAngleDeg = raw.qiblaAngleDeg;
+  }
+  if (raw.rugLengthM !== undefined) {
+    if (!isFinitePositive(raw.rugLengthM)) return null;
+    layer.rugLengthM = raw.rugLengthM;
+  }
+  if (raw.rugWidthM !== undefined) {
+    if (!isFinitePositive(raw.rugWidthM)) return null;
+    layer.rugWidthM = raw.rugWidthM;
+  }
+  if (raw.rugShape !== undefined) {
+    if (!VALID_RUG_SHAPES.includes(raw.rugShape as AreaRugShape)) return null;
+    layer.rugShape = raw.rugShape as AreaRugShape;
+  }
   return layer;
 }
 
@@ -180,7 +202,8 @@ function validateStudioPropObj(raw: unknown): StudioProp | null {
     shadow: raw.shadow,
     locked: raw.locked,
   };
-  if (isFiniteNumber(raw.yawDeg) && raw.yawDeg >= -75 && raw.yawDeg <= 75) {
+  if (raw.yawDeg !== undefined) {
+    if (!isFiniteNumber(raw.yawDeg) || raw.yawDeg < -75 || raw.yawDeg > 75) return null;
     prop.yawDeg = raw.yawDeg;
   }
   return prop;
@@ -209,10 +232,10 @@ export function validateStudioState(raw: unknown): StudioState | null {
   if (!Array.isArray(raw.floorPoly) || raw.floorPoly.length < 3 || raw.floorPoly.length > MAX_POLY_POINTS) {
     return null;
   }
-  if (!raw.floorPoly.every(isValidPoint)) return null;
+  if (!raw.floorPoly.every(isValidPoint) || !isSimplePolygon(raw.floorPoly)) return null;
 
   if (!Array.isArray(raw.perspectiveQuad) || raw.perspectiveQuad.length !== 4) return null;
-  if (!raw.perspectiveQuad.every(isValidPoint)) return null;
+  if (!raw.perspectiveQuad.every(isValidPoint) || !isValidQuad(raw.perspectiveQuad)) return null;
 
   if (raw.maskUrl !== null) {
     if (!isAllowedImageSource(raw.maskUrl, { allowEmpty: false, requireAlphaCapable: true })) {
@@ -329,13 +352,35 @@ export function validateRoomObj(raw: unknown): RoomInput | null {
   if (layingMode !== undefined) room.layingMode = layingMode;
   if (pileDirectionOverride !== undefined) room.pileDirectionOverride = pileDirectionOverride;
   if (sourceSceneId !== undefined) room.sourceSceneId = sourceSceneId;
-  if (VALID_FLOORING_SYSTEMS.includes(raw.flooringSystem as FlooringSystem)) room.flooringSystem = raw.flooringSystem as FlooringSystem;
-  if (VALID_TILE_PATTERNS.includes(raw.tilePattern as TilePattern)) room.tilePattern = raw.tilePattern as TilePattern;
-  if (VALID_RUG_SHAPES.includes(raw.rugShape as AreaRugShape)) room.rugShape = raw.rugShape as AreaRugShape;
-  if (isFinitePositive(raw.quantity) && raw.quantity <= 10000) room.quantity = Math.round(raw.quantity);
-  if (isFiniteNonNegative(raw.columnCount) && raw.columnCount <= 500) room.columnCount = Math.round(raw.columnCount);
-  if (isFiniteNonNegative(raw.columnAreaM2) && raw.columnAreaM2 <= 100) room.columnAreaM2 = raw.columnAreaM2;
-  if (isFinitePositive(raw.mosqueRowWidthM) && raw.mosqueRowWidthM >= 0.9 && raw.mosqueRowWidthM <= 3) room.mosqueRowWidthM = raw.mosqueRowWidthM;
+
+  if (raw.flooringSystem !== undefined) {
+    if (!VALID_FLOORING_SYSTEMS.includes(raw.flooringSystem as FlooringSystem)) return null;
+    room.flooringSystem = raw.flooringSystem as FlooringSystem;
+  }
+  if (raw.tilePattern !== undefined) {
+    if (!VALID_TILE_PATTERNS.includes(raw.tilePattern as TilePattern)) return null;
+    room.tilePattern = raw.tilePattern as TilePattern;
+  }
+  if (raw.rugShape !== undefined) {
+    if (!VALID_RUG_SHAPES.includes(raw.rugShape as AreaRugShape)) return null;
+    room.rugShape = raw.rugShape as AreaRugShape;
+  }
+  if (raw.quantity !== undefined) {
+    if (!isFinitePositive(raw.quantity) || !Number.isInteger(raw.quantity) || raw.quantity > 10000) return null;
+    room.quantity = raw.quantity;
+  }
+  if (raw.columnCount !== undefined) {
+    if (!isFiniteNonNegative(raw.columnCount) || !Number.isInteger(raw.columnCount) || raw.columnCount > 500) return null;
+    room.columnCount = raw.columnCount;
+  }
+  if (raw.columnAreaM2 !== undefined) {
+    if (!isFiniteNonNegative(raw.columnAreaM2) || raw.columnAreaM2 > 1000) return null;
+    room.columnAreaM2 = raw.columnAreaM2;
+  }
+  if (raw.mosqueRowWidthM !== undefined) {
+    if (!isFinitePositive(raw.mosqueRowWidthM) || raw.mosqueRowWidthM < 0.9 || raw.mosqueRowWidthM > 2.0) return null;
+    room.mosqueRowWidthM = raw.mosqueRowWidthM;
+  }
 
   return room;
 }
@@ -408,14 +453,44 @@ export function validateCatalogObj(raw: unknown): CatalogItem | null {
     isSeed: typeof raw.isSeed === 'boolean' ? raw.isSeed : undefined,
     createdAt: isSafeString(raw.createdAt, 60) ? raw.createdAt : new Date().toISOString(),
   };
-  if (VALID_FLOORING_SYSTEMS.includes(raw.flooringSystem as FlooringSystem)) item.flooringSystem = raw.flooringSystem as FlooringSystem;
-  if (isFinitePositive(raw.tileWidthCm)) item.tileWidthCm = raw.tileWidthCm;
-  if (isFinitePositive(raw.tileLengthCm)) item.tileLengthCm = raw.tileLengthCm;
-  if (isFinitePositive(raw.boxCoverageM2)) item.boxCoverageM2 = raw.boxCoverageM2;
-  if (isFinitePositive(raw.piecesPerBox)) item.piecesPerBox = Math.round(raw.piecesPerBox);
-  if (VALID_TILE_PATTERNS.includes(raw.defaultTilePattern as TilePattern)) item.defaultTilePattern = raw.defaultTilePattern as TilePattern;
-  if (isFinitePositive(raw.defaultRowWidthM)) item.defaultRowWidthM = raw.defaultRowWidthM;
-  if (isFiniteNonNegative(raw.defaultFinishingRatePerM)) item.defaultFinishingRatePerM = raw.defaultFinishingRatePerM;
+  if (raw.flooringSystem !== undefined) {
+    if (!VALID_FLOORING_SYSTEMS.includes(raw.flooringSystem as FlooringSystem)) return null;
+    item.flooringSystem = raw.flooringSystem as FlooringSystem;
+  }
+  if (raw.tileWidthCm !== undefined) {
+    if (!isFinitePositive(raw.tileWidthCm) || raw.tileWidthCm < 5 || raw.tileWidthCm > 300) return null;
+    item.tileWidthCm = raw.tileWidthCm;
+  }
+  if (raw.tileLengthCm !== undefined) {
+    if (!isFinitePositive(raw.tileLengthCm) || raw.tileLengthCm < 5 || raw.tileLengthCm > 300) return null;
+    item.tileLengthCm = raw.tileLengthCm;
+  }
+  if (raw.piecesPerBox !== undefined) {
+    if (!isFinitePositive(raw.piecesPerBox) || !Number.isInteger(raw.piecesPerBox) || raw.piecesPerBox > 500) return null;
+    item.piecesPerBox = raw.piecesPerBox;
+  }
+  if (raw.boxCoverageM2 !== undefined) {
+    if (!isFinitePositive(raw.boxCoverageM2)) return null;
+    const tw = item.tileWidthCm ?? 50;
+    const tl = item.tileLengthCm ?? 50;
+    const ppb = item.piecesPerBox ?? 20;
+    const expected = (tw / 100) * (tl / 100) * ppb;
+    const tol = Math.max(0.01, expected * 0.02);
+    if (Math.abs(raw.boxCoverageM2 - expected) > tol) return null;
+    item.boxCoverageM2 = raw.boxCoverageM2;
+  }
+  if (raw.defaultTilePattern !== undefined) {
+    if (!VALID_TILE_PATTERNS.includes(raw.defaultTilePattern as TilePattern)) return null;
+    item.defaultTilePattern = raw.defaultTilePattern as TilePattern;
+  }
+  if (raw.defaultRowWidthM !== undefined) {
+    if (!isFinitePositive(raw.defaultRowWidthM) || raw.defaultRowWidthM < 0.9 || raw.defaultRowWidthM > 2.0) return null;
+    item.defaultRowWidthM = raw.defaultRowWidthM;
+  }
+  if (raw.defaultFinishingRatePerM !== undefined) {
+    if (!isFiniteNonNegative(raw.defaultFinishingRatePerM)) return null;
+    item.defaultFinishingRatePerM = raw.defaultFinishingRatePerM;
+  }
   return item;
 }
 
@@ -518,6 +593,80 @@ export function validateProjectObj(raw: unknown): ProjectRecord | null {
     }
   }
 
+  const pieceFingerprints: Record<string, string> = {};
+  if (raw.pieceFingerprints !== undefined) {
+    if (!isObject(raw.pieceFingerprints)) return null;
+    for (const [k, v] of Object.entries(raw.pieceFingerprints)) {
+      if (!isSafeString(k, 200) || !isSafeString(v, 300)) return null;
+      pieceFingerprints[k] = v;
+    }
+  }
+
+  // Strict validation of all defined optional project config fields (never silently discard corrupt values)
+  if (cfg.flooringSystem !== undefined && !VALID_FLOORING_SYSTEMS.includes(cfg.flooringSystem as FlooringSystem)) {
+    return null;
+  }
+  if (cfg.tileWidthCm !== undefined && (!isFinitePositive(cfg.tileWidthCm) || cfg.tileWidthCm < 5 || cfg.tileWidthCm > 300)) {
+    return null;
+  }
+  if (cfg.tileLengthCm !== undefined && (!isFinitePositive(cfg.tileLengthCm) || cfg.tileLengthCm < 5 || cfg.tileLengthCm > 300)) {
+    return null;
+  }
+  if (
+    cfg.piecesPerBox !== undefined &&
+    (!isFinitePositive(cfg.piecesPerBox) || !Number.isInteger(cfg.piecesPerBox) || cfg.piecesPerBox > 500)
+  ) {
+    return null;
+  }
+  if (cfg.boxCoverageM2 !== undefined) {
+    if (!isFinitePositive(cfg.boxCoverageM2)) return null;
+    const tw = typeof cfg.tileWidthCm === 'number' ? cfg.tileWidthCm : 50;
+    const tl = typeof cfg.tileLengthCm === 'number' ? cfg.tileLengthCm : 50;
+    const ppb = typeof cfg.piecesPerBox === 'number' ? cfg.piecesPerBox : 20;
+    const expected = (tw / 100) * (tl / 100) * ppb;
+    const tol = Math.max(0.01, expected * 0.02);
+    if (Math.abs(cfg.boxCoverageM2 - expected) > tol) return null;
+  }
+  if (cfg.tilePattern !== undefined && !VALID_TILE_PATTERNS.includes(cfg.tilePattern as TilePattern)) {
+    return null;
+  }
+  if (
+    cfg.tileWasteOverridePct !== undefined &&
+    (!isFiniteNonNegative(cfg.tileWasteOverridePct) || cfg.tileWasteOverridePct > 50)
+  ) {
+    return null;
+  }
+  if (
+    cfg.mosqueRowWidthM !== undefined &&
+    (!isFinitePositive(cfg.mosqueRowWidthM) || cfg.mosqueRowWidthM < 0.9 || cfg.mosqueRowWidthM > 2.0)
+  ) {
+    return null;
+  }
+  if (cfg.qiblaAngleDeg !== undefined && (!isFiniteNumber(cfg.qiblaAngleDeg) || Math.abs(cfg.qiblaAngleDeg) > 90)) {
+    return null;
+  }
+  if (cfg.rugFinishingType !== undefined && !VALID_RUG_FINISHINGS.includes(cfg.rugFinishingType as RugFinishingType)) {
+    return null;
+  }
+  if (cfg.rugFinishingRatePerM !== undefined && !isFiniteNonNegative(cfg.rugFinishingRatePerM)) {
+    return null;
+  }
+  if (cfg.skirtingLinearM !== undefined && !isFiniteNonNegative(cfg.skirtingLinearM)) {
+    return null;
+  }
+  if (cfg.skirtingRatePerM !== undefined && !isFiniteNonNegative(cfg.skirtingRatePerM)) {
+    return null;
+  }
+  if (cfg.removalRatePerM2 !== undefined && !isFiniteNonNegative(cfg.removalRatePerM2)) {
+    return null;
+  }
+  if (cfg.adhesiveRatePerM2 !== undefined && !isFiniteNonNegative(cfg.adhesiveRatePerM2)) {
+    return null;
+  }
+  if (raw.validityDays !== undefined && (!isFinitePositive(raw.validityDays) || raw.validityDays > 365)) {
+    return null;
+  }
+
   return {
     id,
     name,
@@ -532,7 +681,7 @@ export function validateProjectObj(raw: unknown): ProjectRecord | null {
         : 'مسودة',
     notes: isSafeString(raw.notes, 2000) ? raw.notes : '',
     quoteNumber: isSafeString(raw.quoteNumber, 60) ? raw.quoteNumber : undefined,
-    validityDays: isFinitePositive(raw.validityDays) && raw.validityDays <= 365 ? Math.round(raw.validityDays) : undefined,
+    validityDays: typeof raw.validityDays === 'number' ? Math.round(raw.validityDays) : undefined,
     paymentTerms: isSafeString(raw.paymentTerms, 300) ? raw.paymentTerms : undefined,
     config: {
       rollWidthM,
@@ -547,24 +696,25 @@ export function validateProjectObj(raw: unknown): ProjectRecord | null {
       transportCost,
       discountAmount,
       vatRatePct,
-      ...(VALID_FLOORING_SYSTEMS.includes(cfg.flooringSystem as FlooringSystem) ? { flooringSystem: cfg.flooringSystem as FlooringSystem } : {}),
-      ...(isFinitePositive(cfg.tileWidthCm) ? { tileWidthCm: cfg.tileWidthCm } : {}),
-      ...(isFinitePositive(cfg.tileLengthCm) ? { tileLengthCm: cfg.tileLengthCm } : {}),
-      ...(isFinitePositive(cfg.boxCoverageM2) ? { boxCoverageM2: cfg.boxCoverageM2 } : {}),
-      ...(isFinitePositive(cfg.piecesPerBox) ? { piecesPerBox: Math.round(cfg.piecesPerBox) } : {}),
-      ...(VALID_TILE_PATTERNS.includes(cfg.tilePattern as TilePattern) ? { tilePattern: cfg.tilePattern as TilePattern } : {}),
-      ...(isFiniteNonNegative(cfg.tileWasteOverridePct) && cfg.tileWasteOverridePct <= 50 ? { tileWasteOverridePct: cfg.tileWasteOverridePct } : {}),
-      ...(isFinitePositive(cfg.mosqueRowWidthM) ? { mosqueRowWidthM: cfg.mosqueRowWidthM } : {}),
-      ...(isFiniteNumber(cfg.qiblaAngleDeg) && Math.abs(cfg.qiblaAngleDeg) <= 90 ? { qiblaAngleDeg: cfg.qiblaAngleDeg } : {}),
-      ...(VALID_RUG_FINISHINGS.includes(cfg.rugFinishingType as RugFinishingType) ? { rugFinishingType: cfg.rugFinishingType as RugFinishingType } : {}),
-      ...(isFiniteNonNegative(cfg.rugFinishingRatePerM) ? { rugFinishingRatePerM: cfg.rugFinishingRatePerM } : {}),
-      ...(isFiniteNonNegative(cfg.skirtingLinearM) ? { skirtingLinearM: cfg.skirtingLinearM } : {}),
-      ...(isFiniteNonNegative(cfg.skirtingRatePerM) ? { skirtingRatePerM: cfg.skirtingRatePerM } : {}),
-      ...(isFiniteNonNegative(cfg.removalRatePerM2) ? { removalRatePerM2: cfg.removalRatePerM2 } : {}),
-      ...(isFiniteNonNegative(cfg.adhesiveRatePerM2) ? { adhesiveRatePerM2: cfg.adhesiveRatePerM2 } : {}),
+      ...(cfg.flooringSystem !== undefined ? { flooringSystem: cfg.flooringSystem as FlooringSystem } : {}),
+      ...(cfg.tileWidthCm !== undefined ? { tileWidthCm: cfg.tileWidthCm } : {}),
+      ...(cfg.tileLengthCm !== undefined ? { tileLengthCm: cfg.tileLengthCm } : {}),
+      ...(cfg.boxCoverageM2 !== undefined ? { boxCoverageM2: cfg.boxCoverageM2 } : {}),
+      ...(cfg.piecesPerBox !== undefined ? { piecesPerBox: cfg.piecesPerBox } : {}),
+      ...(cfg.tilePattern !== undefined ? { tilePattern: cfg.tilePattern as TilePattern } : {}),
+      ...(cfg.tileWasteOverridePct !== undefined ? { tileWasteOverridePct: cfg.tileWasteOverridePct } : {}),
+      ...(cfg.mosqueRowWidthM !== undefined ? { mosqueRowWidthM: cfg.mosqueRowWidthM } : {}),
+      ...(cfg.qiblaAngleDeg !== undefined ? { qiblaAngleDeg: cfg.qiblaAngleDeg } : {}),
+      ...(cfg.rugFinishingType !== undefined ? { rugFinishingType: cfg.rugFinishingType as RugFinishingType } : {}),
+      ...(cfg.rugFinishingRatePerM !== undefined ? { rugFinishingRatePerM: cfg.rugFinishingRatePerM } : {}),
+      ...(cfg.skirtingLinearM !== undefined ? { skirtingLinearM: cfg.skirtingLinearM } : {}),
+      ...(cfg.skirtingRatePerM !== undefined ? { skirtingRatePerM: cfg.skirtingRatePerM } : {}),
+      ...(cfg.removalRatePerM2 !== undefined ? { removalRatePerM2: cfg.removalRatePerM2 } : {}),
+      ...(cfg.adhesiveRatePerM2 !== undefined ? { adhesiveRatePerM2: cfg.adhesiveRatePerM2 } : {}),
     },
     rooms,
     pieceStatuses,
+    ...(raw.pieceFingerprints !== undefined ? { pieceFingerprints } : {}),
     previewImageUrl,
     linkedStudioSceneId: isSafeString(raw.linkedStudioSceneId, 120) ? raw.linkedStudioSceneId : undefined,
     createdAt: isSafeString(raw.createdAt, 60) ? raw.createdAt : new Date().toISOString(),
@@ -580,7 +730,8 @@ export function validateCustomSceneObj(raw: unknown): RoomScene | null {
   if (!Array.isArray(raw.floorPoly) || raw.floorPoly.length < 3 || raw.floorPoly.length > MAX_POLY_POINTS) return null;
   if (!Array.isArray(raw.perspectiveQuad) || raw.perspectiveQuad.length !== 4) return null;
 
-  if (!raw.floorPoly.every(isValidPoint) || !raw.perspectiveQuad.every(isValidPoint)) return null;
+  if (!raw.floorPoly.every(isValidPoint) || !isSimplePolygon(raw.floorPoly)) return null;
+  if (!raw.perspectiveQuad.every(isValidPoint) || !isValidQuad(raw.perspectiveQuad)) return null;
 
   let thumbUrl = raw.imageUrl;
   if (raw.thumbUrl !== undefined) {

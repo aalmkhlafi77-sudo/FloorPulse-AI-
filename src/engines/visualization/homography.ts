@@ -227,27 +227,123 @@ export function polygonSignedArea(poly: Point2D[]): number {
   return sum / 2;
 }
 
-/** Validates a 4-point perspective quad has non-degenerate area and is convex. */
+function orient2D(a: Point2D, b: Point2D, c: Point2D): number {
+  return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+}
+
+function onSegment(a: Point2D, b: Point2D, p: Point2D, eps = 1e-6): boolean {
+  return (
+    p.x >= Math.min(a.x, b.x) - eps &&
+    p.x <= Math.max(a.x, b.x) + eps &&
+    p.y >= Math.min(a.y, b.y) - eps &&
+    p.y <= Math.max(a.y, b.y) + eps
+  );
+}
+
+/** Returns true if closed segments AB and CD intersect (including collinear overlap). */
+export function segmentsIntersect(a: Point2D, b: Point2D, c: Point2D, d: Point2D): boolean {
+  const o1 = orient2D(a, b, c);
+  const o2 = orient2D(a, b, d);
+  const o3 = orient2D(c, d, a);
+  const o4 = orient2D(c, d, b);
+
+  if (((o1 > 1e-6 && o2 < -1e-6) || (o1 < -1e-6 && o2 > 1e-6)) &&
+      ((o3 > 1e-6 && o4 < -1e-6) || (o3 < -1e-6 && o4 > 1e-6))) {
+    return true;
+  }
+
+  if (Math.abs(o1) <= 1e-6 && onSegment(a, b, c)) return true;
+  if (Math.abs(o2) <= 1e-6 && onSegment(a, b, d)) return true;
+  if (Math.abs(o3) <= 1e-6 && onSegment(c, d, a)) return true;
+  if (Math.abs(o4) <= 1e-6 && onSegment(c, d, b)) return true;
+  return false;
+}
+
+/**
+ * Checks whether a polygon is geometrically valid and non-self-intersecting.
+ * Concave simple polygons (such as L-shape rooms) ARE permitted, whereas
+ * duplicate/collapsed vertices, zero-area polygons, and edge crossings are rejected.
+ */
+export function isSimplePolygon(poly: Point2D[], minArea = 200, minEdgeLen = 4): boolean {
+  if (!Array.isArray(poly) || poly.length < 3) return false;
+  for (const pt of poly) {
+    if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return false;
+  }
+  const n = poly.length;
+  for (let i = 0; i < n; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % n];
+    if (Math.hypot(b.x - a.x, b.y - a.y) < minEdgeLen) return false;
+  }
+  if (Math.abs(polygonSignedArea(poly)) <= minArea) return false;
+
+  for (let i = 0; i < n; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % n];
+    for (let j = i + 2; j < n; j++) {
+      // Skip shared endpoint between edge 0 and edge n-1
+      if (i === 0 && j === n - 1) continue;
+      const c = poly[j];
+      const d = poly[(j + 1) % n];
+      if (segmentsIntersect(a, b, c, d)) return false;
+    }
+  }
+  return true;
+}
+
+const UNIT_QUAD_SRC: [Point2D, Point2D, Point2D, Point2D] = [
+  { x: 0, y: 0 },
+  { x: 1, y: 0 },
+  { x: 1, y: 1 },
+  { x: 0, y: 1 },
+];
+
+/**
+ * Validates a 4-point perspective quad:
+ * - Finite coordinates & minimum edge length >= 8 px
+ * - Strictly convex with no collinear triplets
+ * - Meaningful non-degenerate area (>= 500 px²)
+ * - Non-self-intersecting, invertible homography, and safe horizon denominators
+ */
 export function isValidQuad(quad: Point2D[]): boolean {
-  if (quad.length !== 4) return false;
+  if (!Array.isArray(quad) || quad.length !== 4) return false;
+  for (const pt of quad) {
+    if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return false;
+  }
+  for (let i = 0; i < 4; i++) {
+    const a = quad[i];
+    const b = quad[(i + 1) % 4];
+    if (Math.hypot(b.x - a.x, b.y - a.y) < 8) return false;
+  }
   if (Math.abs(polygonSignedArea(quad)) < 500) return false;
+
   let sign = 0;
   for (let i = 0; i < 4; i++) {
     const a = quad[i];
     const b = quad[(i + 1) % 4];
     const c = quad[(i + 2) % 4];
     const cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
-    if (Math.abs(cross) < 1e-3) continue;
+    if (Math.abs(cross) < 1e-1) return false;
     const s = Math.sign(cross);
     if (sign === 0) sign = s;
     else if (s !== sign) return false;
   }
+
+  // Verify non-singular projective homography and no horizon inversion across unit quad corners
+  const H = computeHomography(UNIT_QUAD_SRC, [quad[0], quad[1], quad[2], quad[3]]);
+  if (!H) return false;
+  const Hinv = invertHomography(H);
+  if (!Hinv) return false;
+  for (const uc of UNIT_QUAD_SRC) {
+    const denom = H[6] * uc.x + H[7] * uc.y + H[8];
+    if (!Number.isFinite(denom) || denom < 0.05) return false;
+  }
   return true;
 }
 
-/** Ensures a polygon has >= 3 distinct vertices and meaningful area. */
+/** Ensures a polygon has >= 3 distinct vertices, meaningful area, and zero self-intersections. */
 export function isValidPolygon(poly: Point2D[]): boolean {
-  return poly.length >= 3 && Math.abs(polygonSignedArea(poly)) > 200;
+  return isSimplePolygon(poly, 200, 4);
 }
 
 /**
@@ -425,6 +521,24 @@ export function applyPerspectiveHandleDrag(
     next[b] = clamp({ x: startQuad[b].x + dx, y: startQuad[b].y + dy });
   }
   return next;
+}
+
+/**
+ * Applies a handle drag and validates the resulting quad with `isValidQuad`.
+ * If invalid (concave, collinear, self-intersecting, or degenerate), returns `startQuad` with `valid: false`.
+ */
+export function applyValidatedPerspectiveHandleDrag(
+  startQuad: PerspectiveQuad,
+  handleIndex: number,
+  dx: number,
+  dy: number,
+  bounds: { minX?: number; maxX: number; minY?: number; maxY: number },
+): { quad: PerspectiveQuad; valid: boolean } {
+  const candidate = applyPerspectiveHandleDrag(startQuad, handleIndex, dx, dy, bounds);
+  if (!isValidQuad(candidate)) {
+    return { quad: startQuad, valid: false };
+  }
+  return { quad: candidate, valid: true };
 }
 
 /** Normalizes any angle in degrees into (-180, 180]. */

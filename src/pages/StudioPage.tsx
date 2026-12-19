@@ -30,13 +30,14 @@ import { SCENE_CANVAS_HEIGHT, SCENE_CANVAS_WIDTH, SEED_FURNITURE } from '../data
 import { FloorPulseStore } from '../hooks/useFloorPulseStore';
 import { renderStudioCanvas, RenderResources } from '../engines/visualization/floorRenderer';
 import {
-  applyPerspectiveHandleDrag,
+  applyValidatedPerspectiveHandleDrag,
   findClosestPolygonEdge,
   getPropHandlePositions,
   hitTestPerspectiveHandle,
   insertPointOnClosestEdge,
-  isPointInPolygon,
   isPointInRotatedProp,
+  isSimplePolygon,
+  isValidQuad,
   normalizeAngleDeg,
   PerspectiveQuad,
   screenToScene,
@@ -118,6 +119,8 @@ export function StudioPage({ store }: StudioPageProps) {
 
   const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pinchStartRef = useRef<{ dist: number; zoom: number } | null>(null);
+  const geomChangedDuringDragRef = useRef(false);
+  const geometryWarnedRef = useRef(false);
 
   const activeScene = useMemo(
     () => allScenes.find((s) => s.id === studio.sceneId) ?? allScenes[0],
@@ -324,6 +327,10 @@ export function StudioPage({ store }: StudioPageProps) {
         // Clicking near point #1 closes & applies the traced polygon when >= 3 points exist
         if (tracingPoly.length >= 3 && Math.hypot(tracingPoly[0].x - clampedPt.x, tracingPoly[0].y - clampedPt.y) <= hitRadius) {
           const finalPoly = [...tracingPoly];
+          if (!isSimplePolygon(finalPoly, 200, 4)) {
+            pushToast('warning', 'شكل المضلع المرسوم غير صالح (تقاطع أضلاع أو مساحة صغيرة جداً). عدّل النقاط ثم حاول مجدداً.');
+            return;
+          }
           setTracingPoly(null);
           updateStudio((prev) => ({ ...prev, floorPoly: finalPoly }), true);
           pushToast('success', 'تم تحديد كامل حدود الأرضية وتغطيتها بالفرش.');
@@ -334,6 +341,8 @@ export function StudioPage({ store }: StudioPageProps) {
       }
       const hit = studio.floorPoly.findIndex((p) => Math.hypot(p.x - scenePt.x, p.y - scenePt.y) <= hitRadius);
       if (hit !== -1) {
+        geomChangedDuringDragRef.current = false;
+        geometryWarnedRef.current = false;
         dragStateRef.current = { kind: 'poly', index: hit };
         return;
       }
@@ -341,7 +350,13 @@ export function StudioPage({ store }: StudioPageProps) {
       const edgeHit = findClosestPolygonEdge(studio.floorPoly, clampedPt);
       if (edgeHit.distance <= hitRadius * 1.15) {
         const nextPoly = insertPointOnClosestEdge(studio.floorPoly, edgeHit.point);
+        if (!isSimplePolygon(nextPoly, 200, 2)) {
+          pushToast('warning', 'النقطة قريبة جداً من زاوية أخرى؛ اختر موضعاً أبعد على الضلع.');
+          return;
+        }
         const insertedIdx = edgeHit.edgeIndex + 1;
+        geomChangedDuringDragRef.current = true;
+        geometryWarnedRef.current = false;
         updateStudio((prev) => ({ ...prev, floorPoly: nextPoly }), false);
         dragStateRef.current = { kind: 'poly', index: insertedIdx };
       }
@@ -362,6 +377,8 @@ export function StudioPage({ store }: StudioPageProps) {
           { ...studio.perspectiveQuad[2] },
           { ...studio.perspectiveQuad[3] },
         ];
+        geomChangedDuringDragRef.current = false;
+        geometryWarnedRef.current = false;
         dragStateRef.current = { kind: 'quad', index: hit, startX: scenePt.x, startY: scenePt.y, startQuad };
       }
       return;
@@ -464,24 +481,38 @@ export function StudioPage({ store }: StudioPageProps) {
     } else if (drag.kind === 'pan') {
       setPan({ x: drag.origPanX + (sx - drag.startX), y: drag.origPanY + (sy - drag.startY) });
     } else if (drag.kind === 'poly') {
-      const clampedX = Math.max(0, Math.min(SCENE_CANVAS_WIDTH, scenePt.x));
-      const clampedY = Math.max(0, Math.min(SCENE_CANVAS_HEIGHT, scenePt.y));
-      updateStudio((prev) => {
-        const nextPoly = prev.floorPoly.map((pt, idx) =>
-          idx === drag.index ? { x: Math.round(clampedX), y: Math.round(clampedY) } : pt,
-        );
-        return { ...prev, floorPoly: nextPoly };
-      });
+      const clampedX = Math.round(Math.max(0, Math.min(SCENE_CANVAS_WIDTH, scenePt.x)));
+      const clampedY = Math.round(Math.max(0, Math.min(SCENE_CANVAS_HEIGHT, scenePt.y)));
+      const candidatePoly = studioRef.current.floorPoly.map((pt, idx) =>
+        idx === drag.index ? { x: clampedX, y: clampedY } : pt,
+      );
+      if (!isSimplePolygon(candidatePoly, 200, 4)) {
+        if (!geometryWarnedRef.current) {
+          geometryWarnedRef.current = true;
+          pushToast('warning', 'موضع النقطة يسبب تقاطعاً ذاتياً أو مساحة غير صالحة؛ تم الحفاظ على آخر شكل سليم.');
+        }
+        return;
+      }
+      geomChangedDuringDragRef.current = true;
+      updateStudio((prev) => ({ ...prev, floorPoly: candidatePoly }));
     } else if (drag.kind === 'quad') {
       const dx = scenePt.x - drag.startX;
       const dy = scenePt.y - drag.startY;
-      const nextQuad = applyPerspectiveHandleDrag(drag.startQuad, drag.index, dx, dy, {
+      const res = applyValidatedPerspectiveHandleDrag(drag.startQuad, drag.index, dx, dy, {
         minX: -220,
         maxX: SCENE_CANVAS_WIDTH + 220,
         minY: 80,
         maxY: SCENE_CANVAS_HEIGHT + 120,
       });
-      updateStudio((prev) => ({ ...prev, perspectiveQuad: nextQuad }));
+      if (!res.valid) {
+        if (!geometryWarnedRef.current) {
+          geometryWarnedRef.current = true;
+          pushToast('warning', 'شبكة المنظور يجب أن تبقى رباعية محدبة وغير متقاطعة؛ تم الحفاظ على آخر منظور سليم.');
+        }
+        return;
+      }
+      geomChangedDuringDragRef.current = true;
+      updateStudio((prev) => ({ ...prev, perspectiveQuad: res.quad }));
     } else if (drag.kind === 'prop') {
       updateStudio((prev) => ({
         ...prev,
@@ -516,7 +547,13 @@ export function StudioPage({ store }: StudioPageProps) {
     if (dragStateRef.current) {
       const kind = dragStateRef.current.kind;
       dragStateRef.current = null;
-      if (kind === 'poly' || kind === 'quad' || kind === 'prop' || kind === 'propRotate' || kind === 'propScale') {
+      if (kind === 'poly' || kind === 'quad') {
+        if (geomChangedDuringDragRef.current) {
+          commitHistorySnapshot(studioRef.current);
+        }
+        geomChangedDuringDragRef.current = false;
+        geometryWarnedRef.current = false;
+      } else if (kind === 'prop' || kind === 'propRotate' || kind === 'propScale') {
         commitHistorySnapshot(studioRef.current);
       }
     }
@@ -527,8 +564,12 @@ export function StudioPage({ store }: StudioPageProps) {
       (prev) => ({
         ...prev,
         sceneId: scene.id,
+        customSceneName: scene.isCustom ? scene.name : undefined,
+        roomShape: 'rect',
         roomLengthM: scene.defaultLengthM,
         roomWidthM: scene.defaultWidthM,
+        cutLengthM: 0,
+        cutWidthM: 0,
         floorPoly: scene.floorPoly.map((p) => ({ ...p })),
         perspectiveQuad: [
           { ...scene.perspectiveQuad[0] },
@@ -828,31 +869,37 @@ export function StudioPage({ store }: StudioPageProps) {
       pushToast('warning', 'يجب الإبقاء على 3 نقاط على الأقل لتشكيل حدود الأرضية.');
       return;
     }
-    updateStudio((prev) => ({ ...prev, floorPoly: prev.floorPoly.slice(0, -1) }), true);
+    const nextPoly = studio.floorPoly.slice(0, -1);
+    if (!isSimplePolygon(nextPoly, 200, 4)) {
+      pushToast('warning', 'حذف آخر نقطة يؤدي إلى مضلع متقاطع أو مساحة غير صالحة.');
+      return;
+    }
+    updateStudio((prev) => ({ ...prev, floorPoly: nextPoly }), true);
   };
 
   const handleAddPolyPoint = () => {
-    updateStudio((prev) => {
-      const poly = prev.floorPoly;
-      // Insert midpoint on the longest edge so users get a useful new corner point
-      let longestIdx = 0;
-      let longestLen = -1;
-      for (let i = 0; i < poly.length; i++) {
-        const a = poly[i];
-        const b = poly[(i + 1) % poly.length];
-        const len = Math.hypot(b.x - a.x, b.y - a.y);
-        if (len > longestLen) {
-          longestLen = len;
-          longestIdx = i;
-        }
+    const poly = studio.floorPoly;
+    let longestIdx = 0;
+    let longestLen = -1;
+    for (let i = 0; i < poly.length; i++) {
+      const a = poly[i];
+      const b = poly[(i + 1) % poly.length];
+      const len = Math.hypot(b.x - a.x, b.y - a.y);
+      if (len > longestLen) {
+        longestLen = len;
+        longestIdx = i;
       }
-      const a = poly[longestIdx];
-      const b = poly[(longestIdx + 1) % poly.length];
-      const mid = { x: Math.round((a.x + b.x) / 2), y: Math.round((a.y + b.y) / 2) };
-      const next = [...poly];
-      next.splice(longestIdx + 1, 0, mid);
-      return { ...prev, floorPoly: isPointInPolygon(mid, poly) || poly.length >= 3 ? next : [...poly, mid] };
-    }, true);
+    }
+    const a = poly[longestIdx];
+    const b = poly[(longestIdx + 1) % poly.length];
+    const mid = { x: Math.round((a.x + b.x) / 2), y: Math.round((a.y + b.y) / 2) };
+    const nextPoly = [...poly];
+    nextPoly.splice(longestIdx + 1, 0, mid);
+    if (!isSimplePolygon(nextPoly, 200, 4)) {
+      pushToast('warning', 'تعذر إضافة نقطة جديدة على هذا الضلع لصغر طوله أو تداخله.');
+      return;
+    }
+    updateStudio((prev) => ({ ...prev, floorPoly: nextPoly }), true);
   };
 
   const handleStartTracingPoly = () => {
@@ -867,6 +914,10 @@ export function StudioPage({ store }: StudioPageProps) {
       return;
     }
     const finalPoly = [...tracingPoly];
+    if (!isSimplePolygon(finalPoly, 200, 4)) {
+      pushToast('warning', 'المضلع المرسوم غير صالح (تقاطع أضلاع أو نقاط متطابقة أو مساحة شبه صفرية).');
+      return;
+    }
     setTracingPoly(null);
     updateStudio((prev) => ({ ...prev, floorPoly: finalPoly }), true);
     pushToast('success', 'تم تطبيق حدود الأرضية الجديدة وتمديد الفرش تلقائياً عليها.');
@@ -894,6 +945,7 @@ export function StudioPage({ store }: StudioPageProps) {
       { x: SCENE_CANVAS_WIDTH + 40, y: SCENE_CANVAS_HEIGHT },
       { x: -40, y: SCENE_CANVAS_HEIGHT },
     ];
+    if (!isSimplePolygon(fullPoly, 200, 4) || !isValidQuad(fullQuad)) return;
     updateStudio(
       (prev) => ({
         ...prev,
@@ -924,26 +976,37 @@ export function StudioPage({ store }: StudioPageProps) {
       { x: Math.round(maxX), y: Math.round(maxY) },
       { x: Math.round(minX), y: Math.round(maxY) },
     ];
+    if (!isValidQuad(nextQuad)) {
+      pushToast('warning', 'تعذر مواءمة شبكة المنظور تلقائياً لأن حدود الأرضية الحالية لا تشكّل منظوراً مستقيماً.');
+      return;
+    }
     updateStudio((prev) => ({ ...prev, perspectiveQuad: nextQuad }), true);
     pushToast('success', 'تمت مواءمة شبكة المنظور مع حدود الأرضية الحالية.');
   };
 
   return (
     <div className="space-y-3" data-testid="studio-page">
-      {/* Main 70/30 Studio Split: Preview pinned sticky top; Controls scroll independently */}
+      {/* Main 70/30 Studio Split: Preview (+ Swatches on desktop) stays cleanly sticky while Controls flow alongside */}
       <div
         className={`grid grid-cols-1 gap-3.5 items-start ${
           prefs.studioPanelVisible ? 'lg:grid-cols-[var(--studio-cols)]' : 'lg:grid-cols-1'
         }`}
         style={gridTemplateDesktop}
       >
+        <div
+          className={
+            isFullscreen
+              ? 'contents'
+              : `contents ${prefs.studioPanelVisible ? 'lg:block lg:space-y-3 lg:min-w-0 lg:sticky lg:top-[68px] lg:z-20' : 'lg:block lg:space-y-3 lg:min-w-0'}`
+          }
+        >
         {/* Pinned Live Preview Stage */}
         <section
           data-testid="studio-preview-column"
           className={
             isFullscreen
               ? 'fixed inset-0 z-[200] flex flex-col bg-[var(--fp-panel)] p-3 gap-2.5'
-              : 'sticky top-12 lg:top-[68px] z-20 flex flex-col gap-2.5 rounded-2xl border border-[var(--fp-border)] bg-[var(--fp-panel)] p-2.5 lg:p-3'
+              : 'sticky top-[62px] lg:static z-20 flex flex-col gap-2.5 rounded-2xl border border-[var(--fp-border)] bg-[var(--fp-panel)] p-2.5 lg:p-3'
           }
         >
           {/* Compact Single-Row Toolbar */}
@@ -1082,7 +1145,7 @@ export function StudioPage({ store }: StudioPageProps) {
             </div>
           </div>
 
-          {/* Canvas Viewport — pinned height on mobile (40vh) and generous stage on desktop */}
+          {/* Canvas Viewport — pinned height on mobile (38vh) and true 16:9 stage on desktop */}
           <div
             ref={stageRef}
             data-testid="studio-canvas-stage"
@@ -1090,7 +1153,7 @@ export function StudioPage({ store }: StudioPageProps) {
             className={`relative w-full overflow-hidden rounded-xl border border-[var(--fp-border)] bg-[var(--fp-stage)] select-none touch-none ${
               isFullscreen
                 ? 'flex-1 min-h-0'
-                : 'aspect-[16/9] max-h-[38vh] lg:min-h-[360px] lg:max-h-[calc(100vh-225px)]'
+                : 'aspect-[16/9] max-h-[38vh] lg:min-h-[260px] lg:max-h-[calc(100vh-235px)]'
             }`}
           >
             <canvas
@@ -1161,7 +1224,7 @@ export function StudioPage({ store }: StudioPageProps) {
               <select
                 value={studio.compareMode}
                 onChange={(e) =>
-                  updateStudio((prev) => ({ ...prev, compareMode: e.target.value as CompareMode }), false)
+                  updateStudio((prev) => ({ ...prev, compareMode: e.target.value as CompareMode }), true)
                 }
                 aria-label="وضع المقارنة"
                 className="rounded-lg border border-[var(--fp-border)] bg-[var(--fp-surface-alt)] px-2.5 py-1.5 text-xs font-semibold"
@@ -1176,7 +1239,7 @@ export function StudioPage({ store }: StudioPageProps) {
                 <button
                   type="button"
                   onClick={() =>
-                    updateStudio((prev) => ({ ...prev, activeSide: prev.activeSide === 'A' ? 'B' : 'A' }))
+                    updateStudio((prev) => ({ ...prev, activeSide: prev.activeSide === 'A' ? 'B' : 'A' }), true)
                   }
                   className="rounded-lg border border-[var(--fp-gold)]/50 bg-amber-500/10 px-2.5 py-1.5 text-xs font-bold text-[var(--fp-gold)] whitespace-nowrap"
                 >
@@ -1239,11 +1302,70 @@ export function StudioPage({ store }: StudioPageProps) {
           </div>
         </section>
 
-        {/* Independent Scrolling Controls Sidebar (~30%) */}
+        {/* Quick Material Swatch Library pinned directly under Preview */}
+        {!isFullscreen && (
+          <section
+            data-testid="studio-swatch-library"
+            className="rounded-2xl border border-[var(--fp-border)] bg-[var(--fp-surface)] p-2.5 lg:p-3 no-print"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+              <div className="flex items-baseline gap-2 flex-wrap">
+                <h2 className="text-xs lg:text-sm font-bold text-[var(--fp-gold)]">مكتبة الخامات السريعة</h2>
+                <span className="text-[11px] text-[var(--fp-muted)]">
+                  الجانب {studio.activeSide}
+                </span>
+              </div>
+              <label className="relative flex items-center">
+                <Search className="pointer-events-none absolute right-2.5 h-3.5 w-3.5 text-[var(--fp-muted)]" />
+                <input
+                  type="text"
+                  value={swatchQuery}
+                  onChange={(e) => setSwatchQuery(e.target.value)}
+                  placeholder="بحث عن خامة أو SKU..."
+                  className="w-44 lg:w-48 rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] py-1 pr-8 pl-2.5 text-xs"
+                />
+              </label>
+            </div>
+
+            <div className="flex gap-2 overflow-x-auto fp-scroll pb-1">
+              {filteredSwatches.map((item) => {
+                const active = activeLayer.catalogItemId === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => handleApplyCatalog(item)}
+                    className={`group flex w-32 shrink-0 flex-col overflow-hidden rounded-xl border text-right transition-all ${
+                      active
+                        ? 'border-[var(--fp-gold)] ring-2 ring-[var(--fp-gold)]/35'
+                        : 'border-[var(--fp-border)] hover:border-[var(--fp-cyan)]'
+                    }`}
+                  >
+                    <img
+                      src={item.textureUrl || item.imageUrl}
+                      alt={item.name}
+                      className="h-12 w-full object-cover"
+                      referrerPolicy="no-referrer"
+                    />
+                    <div className="bg-[var(--fp-surface-alt)] px-2 py-1">
+                      <div className="truncate text-[11px] font-bold">{item.name}</div>
+                      <div className="text-[10px] text-[var(--fp-muted)] truncate">
+                        {item.category} · <span className="font-num">{item.rollWidthM}m</span>
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        )}
+        </div>
+
+        {/* Full-height Controls Sidebar (~30%) so Sticky Preview remains pinned cleanly */}
         {prefs.studioPanelVisible && (
           <aside
             data-testid="studio-controls-sidebar"
-            className="lg:max-h-[calc(100vh-88px)] lg:overflow-y-auto fp-scroll lg:pl-1"
+            className="min-w-0 fp-scroll lg:pl-1"
             aria-label="أدوات تخصيص الاستوديو"
           >
             <StudioControls
@@ -1263,7 +1385,9 @@ export function StudioPage({ store }: StudioPageProps) {
               }}
               onApplyCatalog={handleApplyCatalog}
               onUpdateLayer={handleUpdateLayer}
-              onUpdateDimensions={(patch) => updateStudio((prev) => ({ ...prev, ...patch }))}
+              onUpdateDimensions={(patch) =>
+                updateStudio((prev) => ({ ...prev, ...patch }), patch.roomShape !== undefined)
+              }
               onAddPolyPoint={handleAddPolyPoint}
               onRemovePolyPoint={handleRemovePolyPoint}
               onResetFloor={() => {
@@ -1309,59 +1433,6 @@ export function StudioPage({ store }: StudioPageProps) {
           </aside>
         )}
       </div>
-
-      {/* Bottom Material Swatch Library (mirrors studio-layout.png reference) */}
-      <section className="rounded-2xl border border-[var(--fp-border)] bg-[var(--fp-surface)] p-3.5 no-print">
-        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-          <div>
-            <h2 className="text-sm font-bold text-[var(--fp-gold)]">مكتبة الخامات السريعة</h2>
-            <p className="text-[11px] text-[var(--fp-muted)]">
-              أصول خامات محلية قابلة للتطبيق المباشر على الجانب {studio.activeSide}
-            </p>
-          </div>
-          <label className="relative flex items-center">
-            <Search className="pointer-events-none absolute right-2.5 h-3.5 w-3.5 text-[var(--fp-muted)]" />
-            <input
-              type="text"
-              value={swatchQuery}
-              onChange={(e) => setSwatchQuery(e.target.value)}
-              placeholder="بحث عن خامة أو SKU..."
-              className="w-52 rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] py-1.5 pr-8 pl-3 text-xs"
-            />
-          </label>
-        </div>
-
-        <div className="flex gap-2.5 overflow-x-auto fp-scroll pb-1">
-          {filteredSwatches.map((item) => {
-            const active = activeLayer.catalogItemId === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => handleApplyCatalog(item)}
-                className={`group flex w-36 shrink-0 flex-col overflow-hidden rounded-xl border text-right transition-all ${
-                  active
-                    ? 'border-[var(--fp-gold)] ring-2 ring-[var(--fp-gold)]/35'
-                    : 'border-[var(--fp-border)] hover:border-[var(--fp-cyan)]'
-                }`}
-              >
-                <img
-                  src={item.textureUrl || item.imageUrl}
-                  alt={item.name}
-                  className="h-16 w-full object-cover"
-                  referrerPolicy="no-referrer"
-                />
-                <div className="bg-[var(--fp-surface-alt)] px-2.5 py-1.5">
-                  <div className="truncate text-[11px] font-bold">{item.name}</div>
-                  <div className="text-[10px] text-[var(--fp-muted)] truncate">
-                    {item.category} · <span className="font-num">{item.rollWidthM}m</span>
-                  </div>
-                </div>
-              </button>
-            );
-          })}
-        </div>
-      </section>
     </div>
   );
 }

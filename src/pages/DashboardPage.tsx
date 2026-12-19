@@ -1,7 +1,6 @@
-import { ArrowLeft, FolderKanban, Layers, Ruler, Sparkles, CalendarCheck } from 'lucide-react';
+import { ArrowLeft, FolderKanban, Layers, Ruler, Sparkles, CalendarCheck, AlertCircle } from 'lucide-react';
 import { FloorPulseStore } from '../hooks/useFloorPulseStore';
-import { calculateProjectCutting } from '../engines/cutting/cuttingEngine';
-import { calculatePricing } from '../engines/pricing/pricingEngine';
+import { calculateProjectUnified } from '../engines/project/projectCalculationEngine';
 import { formatArea, formatCurrency, formatDateEn } from '../utils/format';
 
 interface DashboardPageProps {
@@ -12,24 +11,13 @@ export function DashboardPage({ store }: DashboardPageProps) {
   const { projects, catalog, schedules, setActivePage, setActiveProjectId, allScenes } = store;
 
   const totalRooms = projects.reduce((sum, p) => sum + p.rooms.length, 0);
-  const projectSummaries = projects.map((p) => {
-    const cut = calculateProjectCutting(p.id, p.rooms, p.config, p.pieceStatuses);
-    const price = calculatePricing({
-      orderedAreaM2: cut.totalOrderedAreaM2,
-      netAreaM2: cut.totalNetAreaM2,
-      materialPricePerM2: p.config.materialPricePerM2,
-      underlayPricePerM2: p.config.underlayPricePerM2,
-      installPricePerM2: p.config.installPricePerM2,
-      transportCost: p.config.transportCost,
-      discountAmount: p.config.discountAmount,
-      vatRatePct: p.config.vatRatePct,
-      hasRooms: p.rooms.length > 0,
-    });
-    return { project: p, cut, price };
-  });
+  const projectSummaries = projects.map((p) => ({
+    project: p,
+    calc: calculateProjectUnified(p),
+  }));
 
-  const totalPortfolioArea = projectSummaries.reduce((sum, x) => sum + x.cut.totalNetAreaM2, 0);
-  const totalPortfolioValue = projectSummaries.reduce((sum, x) => sum + x.price.grandTotal, 0);
+  const totalPortfolioArea = projectSummaries.reduce((sum, x) => sum + x.calc.effectiveAreas.netAreaM2, 0);
+  const totalPortfolioValue = projectSummaries.reduce((sum, x) => sum + x.calc.pricing.grandTotal, 0);
 
   return (
     <div className="mx-auto max-w-6xl space-y-6">
@@ -116,14 +104,23 @@ export function DashboardPage({ store }: DashboardPageProps) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--fp-border)]">
-                {projectSummaries.map(({ project, cut, price }) => (
+                {projectSummaries.map(({ project, calc }) => (
                   <tr key={project.id} className="hover:bg-slate-500/5">
-                    <td className="px-5 py-3 font-bold">{project.name}</td>
+                    <td className="px-5 py-3 font-bold">
+                      <div className="flex items-center gap-2">
+                        <span>{project.name}</span>
+                        {calc.hasBlockingError && (
+                          <span className="inline-flex items-center gap-1 rounded bg-red-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-red-400">
+                            <AlertCircle className="h-3 w-3" /> يحتاج مراجعة
+                          </span>
+                        )}
+                      </div>
+                    </td>
                     <td className="px-4 py-3 text-[var(--fp-muted)]">{project.clientName || '-'}</td>
                     <td className="px-4 py-3 text-xs font-semibold">{project.status}</td>
-                    <td className="px-4 py-3 font-num text-xs">{formatArea(cut.totalNetAreaM2)}</td>
+                    <td className="px-4 py-3 font-num text-xs">{formatArea(calc.effectiveAreas.netAreaM2)}</td>
                     <td className="px-4 py-3 font-num text-xs font-bold text-[var(--fp-gold)]">
-                      {formatCurrency(price.grandTotal)}
+                      {calc.hasBlockingError ? 'موقوف' : formatCurrency(calc.pricing.grandTotal)}
                     </td>
                     <td className="px-4 py-3 font-num text-xs text-[var(--fp-muted)]">
                       {formatDateEn(project.updatedAt)}

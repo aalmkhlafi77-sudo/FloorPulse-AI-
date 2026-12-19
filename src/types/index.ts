@@ -168,13 +168,21 @@ export interface StudioState {
 }
 
 export interface StudioHistorySnapshot {
+  sceneId: string;
+  customSceneName?: string;
+  roomShape: RoomShape;
+  roomLengthM: number;
+  roomWidthM: number;
+  cutLengthM: number;
+  cutWidthM: number;
   floorPoly: Point2D[];
   perspectiveQuad: [Point2D, Point2D, Point2D, Point2D];
+  maskUrl: string | null;
+  compareMode: CompareMode;
+  activeSide: 'A' | 'B';
   layerA: MaterialLayerConfig;
   layerB: MaterialLayerConfig;
   props: StudioProp[];
-  sceneId: string;
-  maskUrl: string | null;
 }
 
 export interface RoomInput {
@@ -320,6 +328,7 @@ export interface ProjectRecord {
   config: ProjectConfig;
   rooms: RoomInput[];
   pieceStatuses: Record<string, PieceStatus>;
+  pieceFingerprints?: Record<string, string>;
   previewImageUrl?: string | null;
   linkedStudioSceneId?: string;
   createdAt: string;

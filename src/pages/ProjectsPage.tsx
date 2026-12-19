@@ -1,9 +1,9 @@
 import { FormEvent, useState } from 'react';
-import { Plus, Copy, Trash2, Ruler, Pencil, X } from 'lucide-react';
+import { Plus, Copy, Trash2, Ruler, Pencil, X, AlertCircle } from 'lucide-react';
 import { FloorPulseStore } from '../hooks/useFloorPulseStore';
 import { FlooringSystem, ProjectRecord, ProjectStatus } from '../types';
-import { calculateProjectCutting, parseStrictNumber } from '../engines/cutting/cuttingEngine';
-import { calculatePricing } from '../engines/pricing/pricingEngine';
+import { parseStrictNumber } from '../engines/cutting/cuttingEngine';
+import { calculateProjectUnified } from '../engines/project/projectCalculationEngine';
 import { FLOORING_SYSTEM_LABELS } from '../engines/flooring/flooringSystemsEngine';
 import { formatArea, formatCurrency, formatDateEn, generateQuoteNumber, uid } from '../utils/format';
 import { EnglishNumberInput } from '../components/common/EnglishInputs';
@@ -211,20 +211,9 @@ export function ProjectsPage({ store }: ProjectsPageProps) {
 
       <section className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
         {projects.map((p) => {
-          const cut = calculateProjectCutting(p.id, p.rooms, p.config, p.pieceStatuses);
-          const price = calculatePricing({
-            orderedAreaM2: cut.totalOrderedAreaM2,
-            netAreaM2: cut.totalNetAreaM2,
-            materialPricePerM2: p.config.materialPricePerM2,
-            underlayPricePerM2: p.config.underlayPricePerM2,
-            installPricePerM2: p.config.installPricePerM2,
-            transportCost: p.config.transportCost,
-            discountAmount: p.config.discountAmount,
-            vatRatePct: p.config.vatRatePct,
-            hasRooms: p.rooms.length > 0,
-          });
+          const calc = calculateProjectUnified(p);
           const isCurrent = p.id === activeProjectId;
-          const sys = p.config.flooringSystem ?? 'roll';
+          const sys = calc.system;
 
           return (
             <article
@@ -238,6 +227,11 @@ export function ProjectsPage({ store }: ProjectsPageProps) {
                   <div className="flex flex-wrap items-center gap-2 text-[10px] text-[var(--fp-muted)]">
                     <span className="font-num font-bold text-[var(--fp-cyan)]">{p.quoteNumber || generateQuoteNumber(1)}</span>
                     <span>· {FLOORING_SYSTEM_LABELS[sys]}</span>
+                    {calc.hasBlockingError && (
+                      <span className="inline-flex items-center gap-1 rounded bg-red-500/15 px-1.5 py-0.5 font-semibold text-red-400">
+                        <AlertCircle className="h-3 w-3" /> عرض موقوف
+                      </span>
+                    )}
                   </div>
                   <h3 className="truncate text-base font-bold">{p.name}</h3>
                   <p className="text-xs text-[var(--fp-muted)]">
@@ -253,16 +247,18 @@ export function ProjectsPage({ store }: ProjectsPageProps) {
 
               <div className="grid grid-cols-3 gap-2 rounded-xl bg-[var(--fp-surface-alt)] p-2.5 text-center">
                 <div>
-                  <div className="text-[10px] text-[var(--fp-muted)]">الغرف</div>
+                  <div className="text-[10px] text-[var(--fp-muted)]">الغرف / القطع</div>
                   <div className="font-num text-sm font-bold">{p.rooms.length}</div>
                 </div>
                 <div>
                   <div className="text-[10px] text-[var(--fp-muted)]">الصافي</div>
-                  <div className="font-num text-sm font-bold text-[var(--fp-cyan)]">{formatArea(cut.totalNetAreaM2)}</div>
+                  <div className="font-num text-sm font-bold text-[var(--fp-cyan)]">{formatArea(calc.effectiveAreas.netAreaM2)}</div>
                 </div>
                 <div>
                   <div className="text-[10px] text-[var(--fp-muted)]">الإجمالي</div>
-                  <div className="font-num text-sm font-bold text-[var(--fp-gold)]">{formatCurrency(price.grandTotal)}</div>
+                  <div className="font-num text-sm font-bold text-[var(--fp-gold)]">
+                    {calc.hasBlockingError ? 'موقوف' : formatCurrency(calc.pricing.grandTotal)}
+                  </div>
                 </div>
               </div>
 

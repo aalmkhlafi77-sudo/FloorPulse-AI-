@@ -680,7 +680,7 @@ export function StudioControls({
                 </button>
                 <div className="space-y-1.5 rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] p-2">
                   <div className="flex items-center justify-between text-[11px]">
-                    <span className="text-[var(--fp-muted)]">التفاف حر (يسار ↔ يمين)</span>
+                    <span className="text-[var(--fp-muted)]">التفاف حر (تمثيل 2D يسار ↔ يمين)</span>
                     <span className="font-num font-bold text-[var(--fp-gold)]" data-testid="prop-yaw-readout">
                       {Math.round(selectedProp.yawDeg ?? 0)}°
                     </span>

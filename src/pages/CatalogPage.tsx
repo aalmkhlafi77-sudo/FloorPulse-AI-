@@ -111,12 +111,31 @@ export function CatalogPage({ store }: CatalogPageProps) {
     }
 
     setError(null);
-    const tw = parseStrictNumber(tileWcm) ?? 50;
-    const tl = parseStrictNumber(tileLcm) ?? 50;
-    const ppb = Math.max(1, Math.round(parseStrictNumber(piecesPerBox) ?? 20));
-    const bCov = parseStrictNumber(boxCoverageM2) ?? 5;
+    const tw = parseStrictNumber(tileWcm);
+    const tl = parseStrictNumber(tileLcm);
+    const ppbRaw = parseStrictNumber(piecesPerBox);
+    const bCov = parseStrictNumber(boxCoverageM2);
     const rW = parseStrictNumber(defaultRowWidthM) ?? 1.25;
     const fRate = parseStrictNumber(defaultFinishingRatePerM) ?? 18;
+
+    if (flooringSystem === 'tiles') {
+      if (tw === null || tw < 5 || tw > 300 || tl === null || tl < 5 || tl > 300) {
+        setError('أبعاد البلاطة يجب أن تكون بين 5 و 300 سم.');
+        return;
+      }
+      if (ppbRaw === null || !Number.isInteger(ppbRaw) || ppbRaw < 1 || ppbRaw > 500) {
+        setError('عدد القطع في الكرتون يجب أن يكون عدداً صحيحاً بين 1 و 500.');
+        return;
+      }
+      const expectedCov = ((tw / 100) * (tl / 100)) * ppbRaw;
+      const tol = Math.max(0.01, expectedCov * 0.02);
+      if (bCov === null || !isFinitePositive(bCov) || Math.abs(bCov - expectedCov) > tol) {
+        setError(`تغطية الكرتون (${bCov ?? '-'} م²) لا تطابق مساحة البلاطة × العدد (${expectedCov.toFixed(2)} م²).`);
+        return;
+      }
+    }
+
+    const ppb = ppbRaw !== null && Number.isInteger(ppbRaw) ? ppbRaw : 20;
 
     const payload: CatalogItem = {
       id: editingId ?? uid('mat'),
@@ -132,7 +151,7 @@ export function CatalogPage({ store }: CatalogPageProps) {
       patternRepeatM: pr,
       pileDirection,
       ...(flooringSystem === 'tiles'
-        ? { tileWidthCm: tw, tileLengthCm: tl, piecesPerBox: ppb, boxCoverageM2: bCov, defaultTilePattern }
+        ? { tileWidthCm: tw ?? 50, tileLengthCm: tl ?? 50, piecesPerBox: ppb, boxCoverageM2: bCov ?? 5, defaultTilePattern }
         : {}),
       ...(flooringSystem === 'mosque' ? { defaultRowWidthM: rW } : {}),
       ...(flooringSystem === 'area_rug' ? { defaultFinishingRatePerM: fRate } : {}),

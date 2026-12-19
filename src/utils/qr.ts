@@ -6,9 +6,14 @@ export interface PieceQrPayload {
   projectId: string;
   projectName: string;
   roomName: string;
-  strip: string;
-  roll: number;
-  cut: string;
+  system?: string;
+  kind?: string;
+  dimensions?: string;
+  areaM2?: number;
+  fingerprint?: string;
+  strip?: string;
+  roll?: number;
+  cut?: string;
   status: string;
 }
 

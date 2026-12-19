@@ -36,31 +36,17 @@ import {
   serializeAndValidateBackup,
 } from '../services/backup/backupService';
 import { resolveHydrationState } from '../services/storage/hydration';
+import {
+  createInitialStudioHistory,
+  pushStudioHistory,
+  stepStudioHistory,
+} from '../engines/studio/studioHistory';
 import { uid } from '../utils/format';
 
 export interface ToastMessage {
   id: string;
   kind: 'success' | 'error' | 'warning' | 'info';
   text: string;
-}
-
-const MAX_HISTORY = 35;
-
-function cloneStudioSnapshot(s: StudioState): StudioHistorySnapshot {
-  return {
-    sceneId: s.sceneId,
-    maskUrl: s.maskUrl,
-    floorPoly: s.floorPoly.map((p) => ({ ...p })),
-    perspectiveQuad: [
-      { ...s.perspectiveQuad[0] },
-      { ...s.perspectiveQuad[1] },
-      { ...s.perspectiveQuad[2] },
-      { ...s.perspectiveQuad[3] },
-    ],
-    layerA: { ...s.layerA },
-    layerB: { ...s.layerB },
-    props: s.props.map((p) => ({ ...p })),
-  };
 }
 
 export function useFloorPulseStore() {
@@ -77,6 +63,7 @@ export function useFloorPulseStore() {
 
   const [history, setHistory] = useState<StudioHistorySnapshot[]>([]);
   const [historyIdx, setHistoryIdx] = useState(-1);
+  const historyRef = useRef<StudioHistorySnapshot[]>([]);
   const historyIdxRef = useRef(-1);
 
   const [storageStatus, setStorageStatus] = useState<StorageStatus>({
@@ -86,6 +73,8 @@ export function useFloorPulseStore() {
   });
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const skipStudioAutosaveRef = useRef(false);
+  const studioRef = useRef(studio);
+  studioRef.current = studio;
 
   const pushToast = useCallback((kind: ToastMessage['kind'], text: string) => {
     const id = uid('toast');
@@ -162,10 +151,11 @@ export function useFloorPulseStore() {
         setSchedules(resolved.schedules);
         setStudio(resolved.studio);
 
-        const initialSnap = cloneStudioSnapshot(resolved.studio);
-        setHistory([initialSnap]);
-        setHistoryIdx(0);
-        historyIdxRef.current = 0;
+        const initHist = createInitialStudioHistory(resolved.studio);
+        historyRef.current = initHist.entries;
+        historyIdxRef.current = initHist.index;
+        setHistory(initHist.entries);
+        setHistoryIdx(initHist.index);
 
         if (resolved.errors.length > 0) {
           const combined = resolved.errors.join(' ');
@@ -186,9 +176,11 @@ export function useFloorPulseStore() {
         const fallbackStudio = createInitialStudioState();
         skipStudioAutosaveRef.current = true;
         setStudio(fallbackStudio);
-        setHistory([cloneStudioSnapshot(fallbackStudio)]);
-        setHistoryIdx(0);
-        historyIdxRef.current = 0;
+        const initHist = createInitialStudioHistory(fallbackStudio);
+        historyRef.current = initHist.entries;
+        historyIdxRef.current = initHist.index;
+        setHistory(initHist.entries);
+        setHistoryIdx(initHist.index);
         const msg =
           err instanceof Error
             ? `تعذر تهيئة البيانات المحلية بأمان: ${err.message}. لم يتم حذف بياناتك.`
@@ -228,16 +220,14 @@ export function useFloorPulseStore() {
         const next = updater(prev);
         const stamped: StudioState = { ...next, updatedAt: new Date().toISOString() };
         if (recordHistory) {
-          const snap = cloneStudioSnapshot(stamped);
-          const idx = historyIdxRef.current;
-          setHistory((h) => {
-            const sliced = h.slice(0, idx + 1);
-            sliced.push(snap);
-            if (sliced.length > MAX_HISTORY) sliced.shift();
-            historyIdxRef.current = sliced.length - 1;
-            setHistoryIdx(historyIdxRef.current);
-            return sliced;
-          });
+          const pushed = pushStudioHistory(
+            { entries: historyRef.current, index: historyIdxRef.current },
+            stamped,
+          );
+          historyRef.current = pushed.entries;
+          historyIdxRef.current = pushed.index;
+          setHistory(pushed.entries);
+          setHistoryIdx(pushed.index);
         }
         return stamped;
       });
@@ -246,66 +236,39 @@ export function useFloorPulseStore() {
   );
 
   const commitHistorySnapshot = useCallback((stateToRecord: StudioState) => {
-    const snap = cloneStudioSnapshot(stateToRecord);
-    setHistory((h) => {
-      const sliced = h.slice(0, historyIdxRef.current + 1);
-      sliced.push(snap);
-      if (sliced.length > MAX_HISTORY) sliced.shift();
-      historyIdxRef.current = sliced.length - 1;
-      setHistoryIdx(historyIdxRef.current);
-      return sliced;
-    });
+    const pushed = pushStudioHistory(
+      { entries: historyRef.current, index: historyIdxRef.current },
+      stateToRecord,
+    );
+    historyRef.current = pushed.entries;
+    historyIdxRef.current = pushed.index;
+    setHistory(pushed.entries);
+    setHistoryIdx(pushed.index);
   }, []);
 
   const undoStudio = useCallback(() => {
-    if (historyIdxRef.current <= 0) return;
-    const nextIdx = historyIdxRef.current - 1;
-    historyIdxRef.current = nextIdx;
-    setHistoryIdx(nextIdx);
-    const snap = history[nextIdx];
-    if (!snap) return;
-    setStudio((prev) => ({
-      ...prev,
-      sceneId: snap.sceneId,
-      maskUrl: snap.maskUrl,
-      floorPoly: snap.floorPoly.map((p) => ({ ...p })),
-      perspectiveQuad: [
-        { ...snap.perspectiveQuad[0] },
-        { ...snap.perspectiveQuad[1] },
-        { ...snap.perspectiveQuad[2] },
-        { ...snap.perspectiveQuad[3] },
-      ],
-      layerA: { ...snap.layerA },
-      layerB: { ...snap.layerB },
-      props: snap.props.map((p) => ({ ...p })),
-      updatedAt: new Date().toISOString(),
-    }));
-  }, [history]);
+    const stepped = stepStudioHistory(
+      { entries: historyRef.current, index: historyIdxRef.current },
+      studioRef.current,
+      -1,
+    );
+    if (!stepped) return;
+    historyIdxRef.current = stepped.stack.index;
+    setHistoryIdx(stepped.stack.index);
+    setStudio(stepped.state);
+  }, []);
 
   const redoStudio = useCallback(() => {
-    if (historyIdxRef.current >= history.length - 1) return;
-    const nextIdx = historyIdxRef.current + 1;
-    historyIdxRef.current = nextIdx;
-    setHistoryIdx(nextIdx);
-    const snap = history[nextIdx];
-    if (!snap) return;
-    setStudio((prev) => ({
-      ...prev,
-      sceneId: snap.sceneId,
-      maskUrl: snap.maskUrl,
-      floorPoly: snap.floorPoly.map((p) => ({ ...p })),
-      perspectiveQuad: [
-        { ...snap.perspectiveQuad[0] },
-        { ...snap.perspectiveQuad[1] },
-        { ...snap.perspectiveQuad[2] },
-        { ...snap.perspectiveQuad[3] },
-      ],
-      layerA: { ...snap.layerA },
-      layerB: { ...snap.layerB },
-      props: snap.props.map((p) => ({ ...p })),
-      updatedAt: new Date().toISOString(),
-    }));
-  }, [history]);
+    const stepped = stepStudioHistory(
+      { entries: historyRef.current, index: historyIdxRef.current },
+      studioRef.current,
+      1,
+    );
+    if (!stepped) return;
+    historyIdxRef.current = stepped.stack.index;
+    setHistoryIdx(stepped.stack.index);
+    setStudio(stepped.state);
+  }, []);
 
   const persistProjects = useCallback(
     async (next: ProjectRecord[], nextActiveId?: string | null) => {
@@ -369,12 +332,15 @@ export function useFloorPulseStore() {
   );
 
   const setPieceStatus = useCallback(
-    async (projectId: string, pieceId: string, status: PieceStatus) => {
+    async (projectId: string, pieceId: string, status: PieceStatus, fingerprint?: string) => {
       const next = projects.map((p) =>
         p.id === projectId
           ? {
               ...p,
               pieceStatuses: { ...p.pieceStatuses, [pieceId]: status },
+              ...(fingerprint !== undefined
+                ? { pieceFingerprints: { ...(p.pieceFingerprints ?? {}), [pieceId]: fingerprint } }
+                : {}),
               updatedAt: new Date().toISOString(),
             }
           : p,
@@ -537,10 +503,11 @@ export function useFloorPulseStore() {
       setSchedules(d.schedules);
       setStudio(d.studio);
 
-      const snap = cloneStudioSnapshot(d.studio);
-      setHistory([snap]);
-      setHistoryIdx(0);
-      historyIdxRef.current = 0;
+      const initHist = createInitialStudioHistory(d.studio);
+      historyRef.current = initHist.entries;
+      historyIdxRef.current = initHist.index;
+      setHistory(initHist.entries);
+      setHistoryIdx(initHist.index);
 
       reportSaveResult(true);
       return { ok: true, migrated: Boolean(check.migratedFrom) };
@@ -572,10 +539,11 @@ export function useFloorPulseStore() {
     setCustomScenes([]);
     setSchedules(s);
     setStudio(st);
-    const snap = cloneStudioSnapshot(st);
-    setHistory([snap]);
-    setHistoryIdx(0);
-    historyIdxRef.current = 0;
+    const initHist = createInitialStudioHistory(st);
+    historyRef.current = initHist.entries;
+    historyIdxRef.current = initHist.index;
+    setHistory(initHist.entries);
+    setHistoryIdx(initHist.index);
     reportSaveResult(true);
     pushToast('info', 'تمت إعادة ضبط البيانات التجريبية المحلية بنجاح.');
   }, [pushToast, reportSaveResult]);

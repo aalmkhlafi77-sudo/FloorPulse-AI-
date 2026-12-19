@@ -15,6 +15,7 @@ import { calculatePricing, roundCurrency, validatePricingInput } from '../src/en
 import {
   applyHomography,
   applyPerspectiveHandleDrag,
+  applyValidatedPerspectiveHandleDrag,
   computeExpandedUvBounds,
   computeHomography,
   findClosestPolygonEdge,
@@ -24,6 +25,8 @@ import {
   insertPointOnClosestEdge,
   invertHomography,
   isPointInRotatedProp,
+  isSimplePolygon,
+  isValidPolygon,
   isValidQuad,
   normalizeAngleDeg,
   PerspectiveQuad,
@@ -37,6 +40,17 @@ import {
   calculateProjectExtras,
   calculateTileSystem,
 } from '../src/engines/flooring/flooringSystemsEngine';
+import {
+  buildProjectQuoteMessage,
+  calculateProjectUnified,
+  resolveUnitStatus,
+} from '../src/engines/project/projectCalculationEngine';
+import {
+  applyStudioSnapshot,
+  createInitialStudioHistory,
+  pushStudioHistory,
+  stepStudioHistory,
+} from '../src/engines/studio/studioHistory';
 import { parseStrictNumber } from '../src/engines/cutting/cuttingEngine';
 import { generateQuoteNumber, toEnDigits } from '../src/utils/format';
 import {
@@ -1358,4 +1372,427 @@ test('Polygon edge hit-testing inserts a new corner directly on the closest segm
   assert.equal(next.length, 5);
   assert.deepEqual(next[1], { x: 500, y: 400 });
   assert.equal(toEnDigits('٠١٢٣٤٥٦٧٨٩٫٥'), '0123456789.5');
+});
+
+// ==================== FP09 Engineering Integrity Tests ====================
+
+function makeTestProject(override: Partial<ProjectRecord> = {}): ProjectRecord {
+  return {
+    id: 'proj-fp09',
+    name: 'FP09 Test Project',
+    clientName: 'Test Client',
+    clientPhone: '966500000000',
+    status: 'مسودة',
+    notes: '',
+    config: {
+      rollWidthM: 4,
+      rollLengthM: 25,
+      allowAutoRotate: false,
+      allowSeams: true,
+      patternRepeatM: 0,
+      cuttingAllowanceM: 0,
+      materialPricePerM2: 100,
+      underlayPricePerM2: 0,
+      installPricePerM2: 0,
+      transportCost: 0,
+      discountAmount: 0,
+      vatRatePct: 15,
+    },
+    rooms: [],
+    pieceStatuses: {},
+    createdAt: '2026-12-18T12:00:00.000Z',
+    updatedAt: '2026-12-18T12:00:00.000Z',
+    ...override,
+  };
+}
+
+test('FP09-02: Commercial quote blocking disables invalid multi-room roll projects and surfaces fix hint', () => {
+  const blockedProject = makeTestProject({
+    config: {
+      rollWidthM: 4,
+      rollLengthM: 25,
+      allowAutoRotate: false,
+      allowSeams: false,
+      patternRepeatM: 0,
+      cuttingAllowanceM: 0,
+      materialPricePerM2: 100,
+      underlayPricePerM2: 0,
+      installPricePerM2: 0,
+      transportCost: 200,
+      discountAmount: 0,
+      vatRatePct: 15,
+    },
+    rooms: [
+      { id: 'r1', name: 'Corridor 30m', shape: 'rect', lengthM: 30, widthM: 4, cutLengthM: 0, cutWidthM: 0, status: 'قيد الانتظار' },
+      { id: 'r2', name: 'Valid 4x4', shape: 'rect', lengthM: 4, widthM: 4, cutLengthM: 0, cutWidthM: 0, status: 'قيد الانتظار' },
+    ],
+  });
+
+  const calc = calculateProjectUnified(blockedProject);
+  assert.equal(calc.hasBlockingError, true);
+  assert.equal(calc.isValid, false);
+  assert.ok(calc.blockingErrors.some((e) => e.roomName === 'Corridor 30m' && e.fixHint.length > 0));
+  assert.equal(calc.pricing.grandTotal, 0);
+  assert.equal(calc.trackableUnits.length, 0);
+  const msg = buildProjectQuoteMessage(blockedProject, calc, (n) => n.toFixed(2), (n) => `${n.toFixed(2)} SAR`);
+  assert.ok(msg.includes('لا يمكن اعتماد عرض السعر'));
+});
+
+test('FP09-03: Carpet tiles geometry enforces boxCoverageM2 parity and never rounds boxes down', () => {
+  const baseTileConfig = {
+    rollWidthM: 4,
+    rollLengthM: 25,
+    allowAutoRotate: false,
+    patternRepeatM: 0,
+    cuttingAllowanceM: 0,
+    materialPricePerM2: 80,
+    underlayPricePerM2: 0,
+    installPricePerM2: 0,
+    transportCost: 0,
+    discountAmount: 0,
+    vatRatePct: 15,
+    flooringSystem: 'tiles' as const,
+    tileWidthCm: 50,
+    tileLengthCm: 50,
+    piecesPerBox: 4,
+    boxCoverageM2: 1,
+    tileWasteOverridePct: 0,
+  };
+
+  // 4 m2 -> 16 tiles, 4 boxes, 4 m2 ordered
+  const exact4 = calculateTileSystem(
+    [{ id: 't1', name: '4m2', shape: 'rect', lengthM: 2, widthM: 2, cutLengthM: 0, cutWidthM: 0, status: 'قيد الانتظار' }],
+    baseTileConfig,
+  );
+  assert.equal(exact4.isValid, true);
+  assert.equal(exact4.tilesNeeded, 16);
+  assert.equal(exact4.boxesNeeded, 4);
+  assert.equal(exact4.purchasedTiles, 16);
+  assert.equal(exact4.totalOrderedAreaM2, 4);
+  assert.equal(exact4.spareTiles, 0);
+
+  // 4.1 m2 -> 17 tiles -> ceil(17/4) = 5 boxes, 20 purchased tiles, 5 m2 ordered
+  const frac41 = calculateTileSystem(
+    [{ id: 't2', name: '4.1m2', shape: 'rect', lengthM: 4.1, widthM: 1, cutLengthM: 0, cutWidthM: 0, status: 'قيد الانتظار' }],
+    baseTileConfig,
+  );
+  assert.equal(frac41.isValid, true);
+  assert.equal(frac41.tilesNeeded, 17);
+  assert.equal(frac41.boxesNeeded, 5);
+  assert.equal(frac41.purchasedTiles, 20);
+  assert.equal(frac41.totalOrderedAreaM2, 5);
+  assert.equal(frac41.spareTiles, 3);
+
+  // Contradictory boxCoverageM2=5 when 50x50cm x 4 pieces = 1 m2 -> rejected & blocks quote
+  const badTileProject = makeTestProject({
+    config: { ...baseTileConfig, boxCoverageM2: 5 },
+    rooms: [{ id: 't3', name: 'Mismatch', shape: 'rect', lengthM: 2, widthM: 2, cutLengthM: 0, cutWidthM: 0, status: 'قيد الانتظار' }],
+  });
+  const badCalc = calculateProjectUnified(badTileProject);
+  assert.equal(badCalc.tileSummary.isValid, false);
+  assert.equal(badCalc.hasBlockingError, true);
+  assert.ok(badCalc.blockingErrors.some((e) => e.fields.includes('boxCoverageM2')));
+});
+
+test('FP09-04: Mosque engine separates install strips from full prayable rows, deducts L-shape wing, and marks estimates', () => {
+  const shallowRoom: RoomInput = {
+    id: 'm-shallow',
+    name: 'Shallow Strip',
+    shape: 'rect',
+    lengthM: 0.5,
+    widthM: 6,
+    cutLengthM: 0,
+    cutWidthM: 0,
+    status: 'قيد الانتظار',
+  };
+  const shallowRes = calculateMosqueSystem([shallowRoom], {
+    rollWidthM: 4, rollLengthM: 25, allowAutoRotate: false, patternRepeatM: 0, cuttingAllowanceM: 0,
+    materialPricePerM2: 100, underlayPricePerM2: 0, installPricePerM2: 0, transportCost: 0, discountAmount: 0, vatRatePct: 15,
+    flooringSystem: 'mosque', mosqueRowWidthM: 1.25, qiblaAngleDeg: 0,
+  });
+  assert.equal(shallowRes.isValid, true);
+  assert.equal(shallowRes.rooms[0].installRowCount, 1);
+  assert.equal(shallowRes.rooms[0].usableRowCount, 0);
+  assert.equal(shallowRes.rooms[0].estimatedWorshippers, 0);
+
+  // L-shape: 12.5m depth (10 rows x 1.25m), 12m width minus 5m x 4m cutout -> 6 rows x 12m + 4 rows x 8m = 104m linear
+  const lMosque: RoomInput = {
+    id: 'm-l',
+    name: 'L Hall',
+    shape: 'lshape',
+    lengthM: 12.5,
+    widthM: 12,
+    cutLengthM: 5,
+    cutWidthM: 4,
+    status: 'قيد الانتظار',
+  };
+  const lRes = calculateMosqueSystem([lMosque], {
+    rollWidthM: 4, rollLengthM: 25, allowAutoRotate: false, patternRepeatM: 0, cuttingAllowanceM: 0,
+    materialPricePerM2: 100, underlayPricePerM2: 0, installPricePerM2: 0, transportCost: 0, discountAmount: 0, vatRatePct: 15,
+    flooringSystem: 'mosque', mosqueRowWidthM: 1.25, qiblaAngleDeg: 0,
+  });
+  assert.equal(lRes.isValid, true);
+  assert.equal(lRes.totalUsableRowCount, 10);
+  assert.equal(lRes.totalRowLinearM, 104);
+  assert.equal(lRes.isEstimated, false);
+
+  // Tilted Qibla marks isEstimated
+  const tiltedRes = calculateMosqueSystem([lMosque], {
+    rollWidthM: 4, rollLengthM: 25, allowAutoRotate: false, patternRepeatM: 0, cuttingAllowanceM: 0,
+    materialPricePerM2: 100, underlayPricePerM2: 0, installPricePerM2: 0, transportCost: 0, discountAmount: 0, vatRatePct: 15,
+    flooringSystem: 'mosque', mosqueRowWidthM: 1.25, qiblaAngleDeg: 7.5,
+  });
+  assert.equal(tiltedRes.isEstimated, true);
+
+  // Columns >= gross area must be rejected
+  const badColProject = makeTestProject({
+    config: {
+      rollWidthM: 4, rollLengthM: 25, allowAutoRotate: false, patternRepeatM: 0, cuttingAllowanceM: 0,
+      materialPricePerM2: 100, underlayPricePerM2: 0, installPricePerM2: 0, transportCost: 0, discountAmount: 0, vatRatePct: 15,
+      flooringSystem: 'mosque', mosqueRowWidthM: 1.25, qiblaAngleDeg: 0,
+    },
+    rooms: [{
+      id: 'm-badcol', name: 'All Columns', shape: 'rect', lengthM: 6, widthM: 4, cutLengthM: 0, cutWidthM: 0,
+      columnCount: 4, columnAreaM2: 6, status: 'قيد الانتظار',
+    }],
+  });
+  const colCalc = calculateProjectUnified(badColProject);
+  assert.equal(colCalc.mosqueSummary.isValid, false);
+  assert.equal(colCalc.hasBlockingError, true);
+});
+
+test('FP09-05: Area rugs validate integer quantities and compute 3 x (2x3m) = 18 m2, 30m perimeter, 3 pieces', () => {
+  const validProj = makeTestProject({
+    config: {
+      rollWidthM: 4, rollLengthM: 25, allowAutoRotate: false, patternRepeatM: 0, cuttingAllowanceM: 0,
+      materialPricePerM2: 120, underlayPricePerM2: 0, installPricePerM2: 0, transportCost: 0, discountAmount: 0, vatRatePct: 15,
+      flooringSystem: 'area_rug', rugFinishingType: 'overlock', rugFinishingRatePerM: 10,
+    },
+    rooms: [{
+      id: 'rug1', name: 'Salon Rug', shape: 'rect', lengthM: 3, widthM: 2, cutLengthM: 0, cutWidthM: 0,
+      rugShape: 'rect', quantity: 3, status: 'قيد الانتظار',
+    }],
+  });
+  const res = calculateProjectUnified(validProj);
+  assert.equal(res.isValid, true);
+  assert.equal(res.areaRugSummary.totalPieces, 3);
+  assert.equal(res.effectiveAreas.netAreaM2, 18);
+  assert.equal(res.areaRugSummary.totalPerimeterM, 30);
+  assert.equal(res.trackableUnits.length, 3);
+
+  for (const badQty of [0, -1, 1.5, 10001]) {
+    const bad = calculateAreaRugSystem(
+      [{ id: 'rbad', name: 'Bad Qty', shape: 'rect', lengthM: 3, widthM: 2, cutLengthM: 0, cutWidthM: 0, rugShape: 'rect', quantity: badQty, status: 'قيد الانتظار' }],
+      validProj.config,
+    );
+    assert.equal(bad.isValid, false, `Expected invalid quantity ${badQty} to fail`);
+  }
+});
+
+test('FP09-06: Multi-system QR TrackableUnits and fingerprint stale-status detection work across all systems', () => {
+  const tileProj = makeTestProject({
+    config: {
+      rollWidthM: 4, rollLengthM: 25, allowAutoRotate: false, patternRepeatM: 0, cuttingAllowanceM: 0,
+      materialPricePerM2: 80, underlayPricePerM2: 0, installPricePerM2: 0, transportCost: 0, discountAmount: 0, vatRatePct: 15,
+      flooringSystem: 'tiles', tileWidthCm: 50, tileLengthCm: 50, piecesPerBox: 4, boxCoverageM2: 1, tileWasteOverridePct: 0,
+    },
+    rooms: [{ id: 'tr1', name: 'Tile Room', shape: 'rect', lengthM: 2, widthM: 2, cutLengthM: 0, cutWidthM: 0, status: 'قيد الانتظار' }],
+  });
+  const c1 = calculateProjectUnified(tileProj);
+  assert.equal(c1.trackableUnits.length, 4);
+  assert.equal(c1.trackableUnits[0].unitKind, 'tile_box');
+
+  const firstUnit = c1.trackableUnits[0];
+  const updatedProj: ProjectRecord = {
+    ...tileProj,
+    pieceStatuses: { [firstUnit.pieceId]: 'تم التركيب' },
+    pieceFingerprints: { [firstUnit.pieceId]: firstUnit.fingerprint },
+    // Change room dimension so box count / fingerprint changes
+    rooms: [{ ...tileProj.rooms[0], lengthM: 3, widthM: 2 }],
+  };
+  const c2 = calculateProjectUnified(updatedProj);
+  assert.equal(c2.trackableUnits.length, 6);
+  assert.equal(c2.trackableUnits[0].status, 'قيد الانتظار');
+  assert.equal(c2.trackableUnits[0].isStaleStatus, true);
+
+  // Legacy status without stored fingerprint stays backward-compatible
+  const legacyRes = resolveUnitStatus({ pieceStatuses: { 'id1': 'تم القص' } }, 'id1', 'new-fp');
+  assert.equal(legacyRes.status, 'تم القص');
+  assert.equal(legacyRes.isStaleStatus, false);
+});
+
+test('FP09-07: Studio Undo/Redo restores scene, dimensions, shape, compareMode, activeSide, and geometry cleanly', () => {
+  const majlis = createInitialStudioState(); // 6 x 4 Majlis
+  let hist = createInitialStudioHistory(majlis);
+
+  const mosque = {
+    ...majlis,
+    sceneId: 'scene-mosque',
+    customSceneName: 'جامع النور',
+    roomShape: 'lshape' as const,
+    roomLengthM: 18,
+    roomWidthM: 14,
+    cutLengthM: 4,
+    cutWidthM: 3,
+    compareMode: 'two_models' as const,
+    activeSide: 'B' as const,
+  };
+  hist = pushStudioHistory(hist, mosque);
+
+  const undoStep = stepStudioHistory(hist, mosque, -1);
+  assert.ok(undoStep !== null);
+  const afterUndo = undoStep!.state;
+  assert.equal(afterUndo.sceneId, majlis.sceneId);
+  assert.equal(afterUndo.roomLengthM, 6);
+  assert.equal(afterUndo.roomWidthM, 4);
+  assert.equal(afterUndo.roomShape, 'rect');
+  assert.equal(afterUndo.compareMode, 'before_after');
+  assert.equal(afterUndo.activeSide, 'A');
+
+  const redoStep = stepStudioHistory(undoStep!.stack, afterUndo, 1);
+  assert.ok(redoStep !== null);
+  const afterRedo = redoStep!.state;
+  assert.equal(afterRedo.sceneId, 'scene-mosque');
+  assert.equal(afterRedo.customSceneName, 'جامع النور');
+  assert.equal(afterRedo.roomShape, 'lshape');
+  assert.equal(afterRedo.roomLengthM, 18);
+  assert.equal(afterRedo.roomWidthM, 14);
+  assert.equal(afterRedo.compareMode, 'two_models');
+  assert.equal(afterRedo.activeSide, 'B');
+});
+
+test('FP09-08: Geometry validators accept concave L-shape floor polygons and all SEED_SCENES, while rejecting bowties & concave quads', () => {
+  for (const scene of SEED_SCENES) {
+    assert.equal(isSimplePolygon(scene.floorPoly), true, `Seed scene polygon invalid: ${scene.id}`);
+    assert.equal(isValidQuad(scene.perspectiveQuad), true, `Seed scene quad invalid: ${scene.id}`);
+  }
+
+  // Concave L-shape polygon MUST be valid
+  const lPoly = [
+    { x: 100, y: 300 },
+    { x: 600, y: 300 },
+    { x: 600, y: 450 },
+    { x: 900, y: 450 },
+    { x: 900, y: 680 },
+    { x: 100, y: 680 },
+  ];
+  assert.equal(isValidPolygon(lPoly), true);
+
+  // Self-intersecting bowtie polygon MUST be rejected
+  const bowtiePoly = [
+    { x: 100, y: 300 },
+    { x: 600, y: 600 },
+    { x: 600, y: 300 },
+    { x: 100, y: 600 },
+  ];
+  assert.equal(isValidPolygon(bowtiePoly), false);
+
+  // Duplicate vertices rejected
+  assert.equal(isSimplePolygon([{ x: 100, y: 300 }, { x: 100, y: 300 }, { x: 400, y: 600 }, { x: 100, y: 600 }]), false);
+
+  // Concave quad rejected & handle drag guard preserves startQuad
+  const startQuad: PerspectiveQuad = [
+    { x: 300, y: 350 },
+    { x: 900, y: 350 },
+    { x: 1100, y: 700 },
+    { x: 100, y: 700 },
+  ];
+  // Drag corner 0 inside triangle (1,2,3) -> concave -> invalid!
+  const invalidDrag = applyValidatedPerspectiveHandleDrag(startQuad, 0, 350, 260, { minX: -200, maxX: 1400, minY: 80, maxY: 800 });
+  assert.equal(invalidDrag.valid, false);
+  assert.deepEqual(invalidDrag.quad, startQuad);
+});
+
+test('FP09-11: Strict backup validation rejects corrupted optional fields instead of silently stripping them', () => {
+  const validStudio = createInitialStudioState();
+  const makeJson = (override: Partial<ReturnType<typeof buildBackupEnvelope>['data']>) =>
+    JSON.stringify(
+      buildBackupEnvelope({
+        projects: [],
+        activeProjectId: null,
+        catalog: [],
+        customScenes: [],
+        schedules: [],
+        studio: validStudio,
+        ...override,
+      }),
+    );
+
+  // Invalid optional prop yawDeg
+  assert.equal(
+    parseAndValidateBackup(
+      makeJson({
+        studio: {
+          ...validStudio,
+          props: [
+            {
+              id: 'p1', assetId: 'a1', name: 'Sofa', imageUrl: '/assets/furniture/sofa-beige.png',
+              x: 100, y: 100, width: 200, height: 100, scale: 1, rotation: 0, yawDeg: 999,
+              flipX: false, zIndex: 1, opacity: 1, shadow: 0.4, locked: false,
+            },
+          ],
+        },
+      }),
+    ).ok,
+    false,
+  );
+
+  // Invalid optional rugMarginRatio
+  assert.equal(
+    parseAndValidateBackup(
+      makeJson({
+        studio: {
+          ...validStudio,
+          layerA: { ...validStudio.layerA, rugMarginRatio: -0.5 },
+        },
+      }),
+    ).ok,
+    false,
+  );
+
+  // Self-intersecting studio floorPoly
+  assert.equal(
+    parseAndValidateBackup(
+      makeJson({
+        studio: {
+          ...validStudio,
+          floorPoly: [
+            { x: 100, y: 300 },
+            { x: 600, y: 600 },
+            { x: 600, y: 300 },
+            { x: 100, y: 600 },
+          ],
+        },
+      }),
+    ).ok,
+    false,
+  );
+
+  // Invalid optional catalog tile boxCoverageM2 parity
+  assert.equal(
+    parseAndValidateBackup(
+      makeJson({
+        catalog: [
+          {
+            ...SEED_CATALOG[0],
+            flooringSystem: 'tiles',
+            tileWidthCm: 50,
+            tileLengthCm: 50,
+            piecesPerBox: 4,
+            boxCoverageM2: 5,
+          },
+        ],
+      }),
+    ).ok,
+    false,
+  );
+
+  // Valid pieceFingerprints preserved on round-trip
+  const projWithFp = makeTestProject({
+    pieceStatuses: { 'proj-fp09:r1:S1': 'تم القص' },
+    pieceFingerprints: { 'proj-fp09:r1:S1': 'fp-abc-123' },
+  });
+  const parsed = parseAndValidateBackup(makeJson({ projects: [projWithFp], activeProjectId: projWithFp.id }));
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.envelope?.data.projects[0].pieceFingerprints?.['proj-fp09:r1:S1'], 'fp-abc-123');
 });

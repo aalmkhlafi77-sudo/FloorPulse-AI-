@@ -1,7 +1,5 @@
 import { FormEvent, useMemo, useState } from 'react';
 import {
-  Plus,
-  Trash2,
   Printer,
   Share2,
   AlertTriangle,
@@ -10,21 +8,25 @@ import {
   Pencil,
   X,
   RotateCcw,
+  Plus,
+  Trash2,
+  ShieldAlert,
+  Eye,
 } from 'lucide-react';
 import { FloorPulseStore } from '../hooks/useFloorPulseStore';
 import {
-  calculateProjectCutting,
+  CUTTING_LIMITS,
   parseStrictNumber,
   roomNetArea,
   validateRollConfig,
   validateRoomInput,
 } from '../engines/cutting/cuttingEngine';
-import { calculatePricing, validatePricingInput } from '../engines/pricing/pricingEngine';
+import { validatePricingInput } from '../engines/pricing/pricingEngine';
 import {
-  calculateAreaRugSystem,
-  calculateMosqueSystem,
-  calculateProjectExtras,
-  calculateTileSystem,
+  buildProjectQuoteMessage,
+  calculateProjectUnified,
+} from '../engines/project/projectCalculationEngine';
+import {
   FLOORING_SYSTEM_LABELS,
   MOSQUE_ROW_WIDTHS,
   RUG_FINISHING_LABELS,
@@ -77,98 +79,38 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
   const [rugQty, setRugQty] = useState('1');
   const [formError, setFormError] = useState<string | null>(null);
   const [configError, setConfigError] = useState<string | null>(null);
+  const [diagnosticPreview, setDiagnosticPreview] = useState(false);
 
   const system: FlooringSystem = activeProject?.config.flooringSystem ?? 'roll';
 
-  const cuttingSummary = useMemo(() => {
+  const calc = useMemo(() => {
     if (!activeProject) return null;
-    return calculateProjectCutting(
-      activeProject.id,
-      activeProject.rooms,
-      activeProject.config,
-      activeProject.pieceStatuses,
-    );
+    return calculateProjectUnified(activeProject);
   }, [activeProject]);
 
-  const tileSummary = useMemo(() => {
-    if (!activeProject || system !== 'tiles') return null;
-    return calculateTileSystem(activeProject.rooms, activeProject.config);
-  }, [activeProject, system]);
+  const cuttingSummary = calc?.cuttingSummary ?? null;
+  const tileSummary = system === 'tiles' ? calc?.tileSummary ?? null : null;
+  const mosqueSummary = system === 'mosque' ? calc?.mosqueSummary ?? null : null;
+  const rugSummary = system === 'area_rug' ? calc?.areaRugSummary ?? null : null;
 
-  const mosqueSummary = useMemo(() => {
-    if (!activeProject || system !== 'mosque') return null;
-    return calculateMosqueSystem(activeProject.rooms, activeProject.config);
-  }, [activeProject, system]);
+  const effectiveAreas = calc
+    ? {
+        ordered: calc.effectiveAreas.orderedAreaM2,
+        net: calc.effectiveAreas.netAreaM2,
+        waste: calc.effectiveAreas.wasteAreaM2,
+        wastePct: calc.effectiveAreas.wastePct,
+      }
+    : { ordered: 0, net: 0, waste: 0, wastePct: 0 };
 
-  const rugSummary = useMemo(() => {
-    if (!activeProject || system !== 'area_rug') return null;
-    return calculateAreaRugSystem(activeProject.rooms, activeProject.config);
-  }, [activeProject, system]);
-
-  const effectiveAreas = useMemo(() => {
-    if (!cuttingSummary) return { ordered: 0, net: 0, waste: 0, wastePct: 0 };
-    if (system === 'tiles' && tileSummary) {
-      const waste = Math.max(0, tileSummary.totalOrderedAreaM2 - tileSummary.totalNetAreaM2);
-      const wastePct = tileSummary.totalOrderedAreaM2 > 0 ? (waste / tileSummary.totalOrderedAreaM2) * 100 : 0;
-      return {
-        ordered: tileSummary.totalOrderedAreaM2,
-        net: tileSummary.totalNetAreaM2,
-        waste,
-        wastePct,
-      };
-    }
-    if (system === 'area_rug' && rugSummary) {
-      return {
-        ordered: rugSummary.totalNetAreaM2,
-        net: rugSummary.totalNetAreaM2,
-        waste: 0,
-        wastePct: 0,
-      };
-    }
-    if (system === 'mosque' && mosqueSummary) {
-      const net = mosqueSummary.totalNetAreaM2;
-      const ordered = Math.max(cuttingSummary.totalOrderedAreaM2, net);
-      const waste = Math.max(0, ordered - net);
-      return {
-        ordered,
-        net,
-        waste,
-        wastePct: ordered > 0 ? (waste / ordered) * 100 : 0,
-      };
-    }
-    return {
-      ordered: cuttingSummary.totalOrderedAreaM2,
-      net: cuttingSummary.totalNetAreaM2,
-      waste: cuttingSummary.totalWasteAreaM2,
-      wastePct: cuttingSummary.totalWastePct,
-    };
-  }, [system, cuttingSummary, tileSummary, mosqueSummary, rugSummary]);
-
-  const extrasSummary = useMemo(() => {
-    if (!activeProject) return { skirtingCost: 0, rugFinishingCost: 0, removalCost: 0, adhesiveCost: 0, totalExtrasCost: 0 };
-    return calculateProjectExtras(
-      effectiveAreas.net,
-      system === 'area_rug' && rugSummary ? rugSummary.finishingCost : 0,
-      activeProject.config,
-      activeProject.rooms.length > 0,
-    );
-  }, [activeProject, effectiveAreas.net, system, rugSummary]);
-
-  const pricingSummary = useMemo(() => {
-    if (!activeProject) return null;
-    return calculatePricing({
-      orderedAreaM2: effectiveAreas.ordered,
-      netAreaM2: effectiveAreas.net,
-      materialPricePerM2: activeProject.config.materialPricePerM2,
-      underlayPricePerM2: activeProject.config.underlayPricePerM2,
-      installPricePerM2: activeProject.config.installPricePerM2,
-      transportCost: activeProject.config.transportCost,
-      discountAmount: activeProject.config.discountAmount,
-      vatRatePct: activeProject.config.vatRatePct,
-      hasRooms: activeProject.rooms.length > 0,
-      extraFixedCost: extrasSummary.totalExtrasCost,
-    });
-  }, [activeProject, effectiveAreas, extrasSummary.totalExtrasCost]);
+  const extrasSummary = calc?.extrasSummary ?? {
+    skirtingCost: 0,
+    rugFinishingCost: 0,
+    removalCost: 0,
+    adhesiveCost: 0,
+    totalExtrasCost: 0,
+  };
+  const pricingSummary = calc?.pricing ?? null;
+  const isBlocked = Boolean(calc?.hasBlockingError);
 
   if (!activeProject || !cuttingSummary || !pricingSummary) {
     return (
@@ -189,6 +131,31 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
     const num = parseStrictNumber(raw);
     if (num === null) {
       setConfigError('قيمة غير رقمية أو فارغة؛ لم يتم تعديل الإعدادات.');
+      return;
+    }
+
+    if (num < 0 && key !== 'qiblaAngleDeg') {
+      setConfigError('القيمة لا يمكن أن تكون سالبة.');
+      return;
+    }
+    if (key === 'qiblaAngleDeg' && (num < -90 || num > 90)) {
+      setConfigError('زاوية انحراف القبلة يجب أن تكون بين -90° و +90°.');
+      return;
+    }
+    if (key === 'piecesPerBox' && (!Number.isInteger(num) || num < 1 || num > 500)) {
+      setConfigError('عدد القطع في الكرتون يجب أن يكون عدداً صحيحاً بين 1 و 500.');
+      return;
+    }
+    if ((key === 'tileWidthCm' || key === 'tileLengthCm') && (num < 5 || num > 300)) {
+      setConfigError('أبعاد البلاطة يجب أن تكون بين 5 و 300 سم.');
+      return;
+    }
+    if (key === 'boxCoverageM2' && num <= 0) {
+      setConfigError('تغطية الكرتون يجب أن تكون رقماً موجباً.');
+      return;
+    }
+    if (key === 'tileWasteOverridePct' && num > 50) {
+      setConfigError('نسبة هدر البلاط المخصصة يجب ألا تتجاوز 50%.');
       return;
     }
 
@@ -214,12 +181,9 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
         return;
       }
     }
-    if (num < 0 && key !== 'qiblaAngleDeg') {
-      setConfigError('القيمة لا يمكن أن تكون سالبة.');
-      return;
-    }
 
     setConfigError(null);
+    setDiagnosticPreview(false);
     void updateActiveProject((p) => ({ ...p, config: candidate }));
   };
 
@@ -257,25 +221,28 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
 
   const handleSaveRoom = async (e: FormEvent) => {
     e.preventDefault();
+    if (!editingRoomId && activeProject.rooms.length >= CUTTING_LIMITS.MAX_ROOMS_PER_PROJECT) {
+      setFormError(`تم بلوغ الحد الأقصى للغرف في المشروع (${CUTTING_LIMITS.MAX_ROOMS_PER_PROJECT} غرفة).`);
+      return;
+    }
+
     const len = parseStrictNumber(roomLen);
     const wid = parseStrictNumber(roomWid);
     const cLen = roomShape === 'lshape' && system !== 'area_rug' ? parseStrictNumber(cutLen) : 0;
     const cWid = roomShape === 'lshape' && system !== 'area_rug' ? parseStrictNumber(cutWid) : 0;
-    const cols = parseStrictNumber(colCount) ?? 0;
-    const colA = parseStrictNumber(colArea) ?? 0;
-    const qty = Math.max(1, Math.round(parseStrictNumber(rugQty) ?? 1));
 
     if (len === null || wid === null || cLen === null || cWid === null) {
       setFormError('رفض الإدخال: يجب إدخال أرقام صالحة ومحدودة في جميع حقول الأبعاد.');
       return;
     }
 
+    const effectiveWidth = system === 'area_rug' && rugShape === 'round' ? len : wid;
     const effectiveShape: RoomShape = system === 'area_rug' ? 'rect' : roomShape;
     const check = validateRoomInput({
       name: roomName,
       shape: effectiveShape,
       lengthM: len,
-      widthM: system === 'area_rug' && rugShape === 'round' ? len : wid,
+      widthM: effectiveWidth,
       cutLengthM: cLen,
       cutWidthM: cWid,
     });
@@ -284,21 +251,62 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
       return;
     }
 
+    let validCols: number | undefined;
+    let validColArea: number | undefined;
+    if (system === 'mosque') {
+      const parsedCols = parseStrictNumber(colCount);
+      const parsedColArea = parseStrictNumber(colArea);
+      if (parsedCols === null || !Number.isInteger(parsedCols) || parsedCols < 0 || parsedCols > 500) {
+        setFormError('رفض الإدخال: عدد الأعمدة يجب أن يكون عدداً صحيحاً غير سالب (0 إلى 500).');
+        return;
+      }
+      if (parsedColArea === null || !Number.isFinite(parsedColArea) || parsedColArea < 0 || parsedColArea > 1000) {
+        setFormError('رفض الإدخال: مساحة العمود الواحد يجب أن تكون رقماً غير سالب.');
+        return;
+      }
+      const grossM2 = roomNetArea({
+        shape: effectiveShape,
+        lengthM: len,
+        widthM: effectiveWidth,
+        cutLengthM: cLen,
+        cutWidthM: cWid,
+      });
+      if (parsedCols > 0 && parsedCols * parsedColArea >= grossM2 - 1e-9) {
+        setFormError(
+          `رفض الإدخال: إجمالي مساحة الأعمدة (${(parsedCols * parsedColArea).toFixed(2)} m²) يساوي أو يتجاوز مساحة المصلى (${grossM2.toFixed(2)} m²).`,
+        );
+        return;
+      }
+      validCols = parsedCols;
+      validColArea = parsedColArea;
+    }
+
+    let validQty: number | undefined;
+    if (system === 'area_rug') {
+      const parsedQty = parseStrictNumber(rugQty);
+      if (parsedQty === null || !Number.isInteger(parsedQty) || parsedQty < 1 || parsedQty > 10000) {
+        setFormError('رفض الإدخال: كمية القطع يجب أن تكون عدداً صحيحاً موجباً بين 1 و 10000.');
+        return;
+      }
+      validQty = parsedQty;
+    }
+
     setFormError(null);
+    setDiagnosticPreview(false);
     const payload: RoomInput = {
       id: editingRoomId ?? uid('room'),
       name: roomName.trim() || `${system === 'area_rug' ? 'قطعة سجاد' : 'غرفة'} ${activeProject.rooms.length + 1}`,
       shape: effectiveShape,
       lengthM: len,
-      widthM: system === 'area_rug' && rugShape === 'round' ? len : wid,
+      widthM: effectiveWidth,
       cutLengthM: effectiveShape === 'lshape' ? cLen : 0,
       cutWidthM: effectiveShape === 'lshape' ? cWid : 0,
       flooringSystem: system,
       pileDirectionOverride: pileOverride === 'inherit' ? undefined : pileOverride,
-      columnCount: system === 'mosque' ? Math.max(0, Math.round(cols)) : undefined,
-      columnAreaM2: system === 'mosque' ? Math.max(0, colA) : undefined,
+      columnCount: validCols,
+      columnAreaM2: validColArea,
       rugShape: system === 'area_rug' ? rugShape : undefined,
-      quantity: system === 'area_rug' ? qty : undefined,
+      quantity: validQty,
       status: editingRoomId
         ? (activeProject.rooms.find((x) => x.id === editingRoomId)?.status ?? 'قيد الانتظار')
         : 'قيد الانتظار',
@@ -337,41 +345,18 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
   };
 
   const quoteNo = activeProject.quoteNumber || generateQuoteNumber(1);
-  const allWarnings = [
-    ...(system === 'roll' || system === 'mosque' ? cuttingSummary.warnings : []),
-    ...(tileSummary?.warnings ?? []),
-    ...(mosqueSummary?.warnings ?? []),
-    ...(rugSummary?.warnings ?? []),
-    ...pricingSummary.warnings,
-  ];
+  const allWarnings = calc?.warnings ?? [];
 
-  const quoteMessage = [
-    `عرض سعر FloorPulse AI (${quoteNo})`,
-    `النظام: ${FLOORING_SYSTEM_LABELS[system]}`,
-    `المشروع: ${activeProject.name}`,
-    activeProject.clientName ? `العميل: ${activeProject.clientName}` : null,
-    `المساحة الصافية: ${formatArea(effectiveAreas.net)}`,
-    system === 'tiles' && tileSummary
-      ? `الكراتين المطلوبة: ${formatIntEn(tileSummary.boxesNeeded)} كرتون (${formatArea(tileSummary.totalOrderedAreaM2)})`
-      : system === 'mosque' && mosqueSummary
-        ? `عدد الصفوف: ${formatIntEn(mosqueSummary.totalRowCount)} | السعة التقديرية: ${formatIntEn(mosqueSummary.totalEstimatedWorshippers)} مصلي`
-        : system === 'area_rug' && rugSummary
-          ? `عدد القطع: ${formatIntEn(rugSummary.totalPieces)} | المحيط: ${formatNum(rugSummary.totalPerimeterM)} m`
-          : `الكمية المطلوبة (شرائح الرول): ${formatArea(effectiveAreas.ordered)}`,
-    `قيمة الخامة: ${formatCurrency(pricingSummary.materialCost)}`,
-    pricingSummary.underlayCost > 0 || pricingSummary.installCost > 0
-      ? `اللباد (${formatCurrency(pricingSummary.underlayCost)}) + التركيب (${formatCurrency(pricingSummary.installCost)})`
-      : null,
-    extrasSummary.totalExtrasCost > 0 ? `أعمال إضافية وتشطيب: ${formatCurrency(extrasSummary.totalExtrasCost)}` : null,
-    `النقل: ${formatCurrency(pricingSummary.transportCost)}`,
-    pricingSummary.discountAmount > 0 ? `الخصم: -${formatCurrency(pricingSummary.discountAmount)}` : null,
-    `الضريبة (${activeProject.config.vatRatePct}%): ${formatCurrency(pricingSummary.vatAmount)}`,
-    `الإجمالي النهائي: ${formatCurrency(pricingSummary.grandTotal)}`,
-    activeProject.validityDays ? `صلاحية العرض: ${activeProject.validityDays} يوماً` : null,
-    activeProject.paymentTerms ? `شروط الدفع: ${activeProject.paymentTerms}` : null,
-  ]
-    .filter(Boolean)
-    .join('\n');
+  const quoteMessage = calc
+    ? [
+        `رقم العرض: ${quoteNo}`,
+        buildProjectQuoteMessage(activeProject, calc, (n, d = 2) => formatNum(n, d), formatCurrency),
+        activeProject.validityDays ? `صلاحية العرض: ${activeProject.validityDays} يوماً` : null,
+        activeProject.paymentTerms ? `شروط الدفع: ${activeProject.paymentTerms}` : null,
+      ]
+        .filter(Boolean)
+        .join('\n')
+    : '';
 
   return (
     <div className="mx-auto max-w-6xl space-y-4">
@@ -384,6 +369,7 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
               value={activeProject.id}
               onChange={(e) => {
                 resetRoomForm();
+                setDiagnosticPreview(false);
                 setActiveProjectId(e.target.value);
               }}
               className="rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-3 py-1.5 text-xs font-bold text-[var(--fp-text)]"
@@ -410,19 +396,41 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
           )}
           <button
             type="button"
-            onClick={() => window.print()}
-            className="flex items-center gap-1.5 rounded-lg border border-[var(--fp-border)] px-3 py-1.5 text-xs font-semibold hover:bg-slate-500/10"
+            data-testid="print-quote-btn"
+            disabled={isBlocked}
+            onClick={() => {
+              if (!isBlocked) window.print();
+            }}
+            title={isBlocked ? 'إصدار عرض PDF موقوف لوجود خطأ هندسي أو تعارض في البيانات' : 'طباعة عرض السعر التجاري'}
+            className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold ${
+              isBlocked
+                ? 'cursor-not-allowed border-red-500/35 bg-red-500/10 text-red-400/70'
+                : 'border-[var(--fp-border)] hover:bg-slate-500/10'
+            }`}
           >
             <Printer className="h-3.5 w-3.5" /> طباعة / PDF
           </button>
-          <a
-            href={buildWhatsAppHref(quoteMessage, activeProject.clientPhone)}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="flex items-center gap-1.5 rounded-lg bg-[#10B981] px-3 py-1.5 text-xs font-bold text-[#080F1D] hover:brightness-105"
-          >
-            <Share2 className="h-3.5 w-3.5" /> إرسال عرض WhatsApp
-          </a>
+          {isBlocked ? (
+            <button
+              type="button"
+              disabled
+              data-testid="whatsapp-quote-blocked"
+              title="إرسال العرض عبر WhatsApp موقوف لوجود خطأ هندسي"
+              className="flex cursor-not-allowed items-center gap-1.5 rounded-lg border border-red-500/35 bg-red-500/10 px-3 py-1.5 text-xs font-bold text-red-400/80"
+            >
+              <Share2 className="h-3.5 w-3.5" /> إرسال عرض WhatsApp (موقوف)
+            </button>
+          ) : (
+            <a
+              href={buildWhatsAppHref(quoteMessage, activeProject.clientPhone)}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid="whatsapp-quote-btn"
+              className="flex items-center gap-1.5 rounded-lg bg-[#10B981] px-3 py-1.5 text-xs font-bold text-[#080F1D] hover:brightness-105"
+            >
+              <Share2 className="h-3.5 w-3.5" /> إرسال عرض WhatsApp
+            </a>
+          )}
         </div>
       </section>
 
@@ -439,6 +447,7 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
               data-testid={`system-tab-${sys}`}
               onClick={() => {
                 resetRoomForm();
+                setDiagnosticPreview(false);
                 void updateActiveProject((p) => ({
                   ...p,
                   config: {
@@ -460,10 +469,76 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
         })}
       </section>
 
+      {/* FP09-02 Commercial Quote Blocking Alert Banner */}
+      {isBlocked && calc && (
+        <section
+          role="alert"
+          data-testid="quote-blocking-banner"
+          className="rounded-2xl border border-red-500/50 bg-red-500/10 p-4 space-y-3 no-print"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-red-400" />
+              <div className="space-y-1">
+                <h3 className="text-sm font-extrabold text-red-400">
+                  تم إيقاف اعتماد عرض السعر التجاري (طباعة PDF / إرسال WhatsApp)
+                </h3>
+                <p className="text-xs text-[var(--fp-text)]">
+                  يحتوي المشروع على أخطاء هندسية أو تعارض في مدخلات الكميات. عالج الأسباب التالية لإعادة تفعيل العرض التجاري:
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              data-testid="diagnostic-preview-btn"
+              onClick={() => setDiagnosticPreview((v) => !v)}
+              className="flex items-center gap-1.5 rounded-lg border border-amber-500/50 bg-amber-500/15 px-3 py-1.5 text-xs font-bold text-amber-300 hover:bg-amber-500/25"
+            >
+              <Eye className="h-3.5 w-3.5" />
+              <span>{diagnosticPreview ? 'إغلاق المعاينة التشخيصية' : 'معاينة تشخيصية (غير صالحة كعرض تجاري)'}</span>
+            </button>
+          </div>
+
+          <ul className="space-y-2">
+            {calc.blockingErrors.map((err, idx) => (
+              <li
+                key={`${err.code}-${idx}`}
+                className="rounded-xl border border-red-500/30 bg-[var(--fp-panel)]/70 px-3 py-2 text-xs space-y-1"
+              >
+                <div className="font-bold text-red-300">
+                  {err.roomName ? `الغرفة / القطعة: ${err.roomName}` : 'إعدادات النظام / المشروع'} — {err.message}
+                </div>
+                <div className="text-[11px] text-[var(--fp-muted)]">
+                  <strong className="text-amber-300">الحل المقترح:</strong> {err.fixHint}
+                </div>
+              </li>
+            ))}
+          </ul>
+
+          {diagnosticPreview && (
+            <div
+              data-testid="diagnostic-preview-panel"
+              className="rounded-xl border-2 border-dashed border-amber-400/60 bg-amber-500/10 p-3.5 space-y-2 text-xs"
+            >
+              <div className="flex items-center justify-between gap-2 font-extrabold text-amber-300">
+                <span>معاينة تشخيصية هندسية فقط — غير صالحة كعرض سعر تجاري رسمي</span>
+                <span className="font-num">{calc.blockingErrors.length} أخطاء</span>
+              </div>
+              <p className="text-[11px] text-[var(--fp-text)]">
+                المساحة الصافية الأولية للغرف السليمة: <strong className="font-num">{formatArea(effectiveAreas.net)}</strong> ·
+                العرض التجاري النهائي (الطباعة والمشاركة) محجوب تماماً حتى تصحيح جميع البنود المعيقة أعلاه.
+              </p>
+            </div>
+          )}
+        </section>
+      )}
+
       {/* Printable Header */}
       <div className="hidden print-only border-b border-slate-300 pb-3 mb-4 space-y-1">
         <div className="flex items-center justify-between">
-          <h2 className="text-xl font-extrabold text-slate-900">FloorPulse AI — عرض سعر ومخطط {FLOORING_SYSTEM_LABELS[system]}</h2>
+          <h2 className="text-xl font-extrabold text-slate-900">
+            FloorPulse AI — {isBlocked ? 'تقرير تشخيصي موقوف (غير تجاري)' : `عرض سعر ومخطط ${FLOORING_SYSTEM_LABELS[system]}`}
+          </h2>
           <span className="font-num text-sm font-bold text-slate-700">{quoteNo}</span>
         </div>
         <p className="text-sm text-slate-600">
@@ -1018,7 +1093,14 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
                       </td>
                       <td className="px-3 py-2.5 font-num">
                         {system === 'mosque' && mp ? (
-                          <span>{formatIntEn(mp.rowCount)} صف · {formatIntEn(mp.estimatedWorshippers)} مصلي</span>
+                          <div>
+                            <span>{formatIntEn(mp.usableRowCount)} صف صلاة · {formatIntEn(mp.estimatedWorshippers)} مصلي</span>
+                            {mp.installRowCount !== mp.usableRowCount && (
+                              <div className="text-[10px] text-[var(--fp-muted)]">
+                                شرائح القص والتركيب: {formatIntEn(mp.installRowCount)}
+                              </div>
+                            )}
+                          </div>
                         ) : system === 'area_rug' && rugp ? (
                           <span>×{formatIntEn(rugp.quantity)} · {formatNum(rugp.totalPerimeterM)}m</span>
                         ) : (
@@ -1140,16 +1222,33 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
           {system === 'mosque' && mosqueSummary && (
             <>
               <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-3">
-                <div className="text-[11px] text-[var(--fp-muted)]">السعة التقديرية</div>
+                <div className="flex items-center justify-between gap-1 text-[11px] text-[var(--fp-muted)]">
+                  <span>السعة ({mosqueSummary.isEstimated ? 'تقديري' : 'صفوف كاملة'})</span>
+                  {mosqueSummary.isEstimated && (
+                    <span
+                      data-testid="mosque-estimated-badge"
+                      className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-300"
+                    >
+                      تقديري
+                    </span>
+                  )}
+                </div>
                 <div className="mt-1 font-num text-base font-bold text-emerald-400" data-testid="mosque-worshippers-kpi">
                   {formatIntEn(mosqueSummary.totalEstimatedWorshippers)} مصلي
                 </div>
-                <div className="mt-0.5 text-[10px] text-[var(--fp-muted)]">بعرض كتف 0.60m</div>
+                <div className="mt-0.5 text-[10px] text-[var(--fp-muted)]">بعرض كتف 0.60m للصفوف المكتملة</div>
               </div>
               <div className="rounded-xl border border-[var(--fp-border)] bg-[var(--fp-surface-alt)] p-3">
-                <div className="text-[11px] text-[var(--fp-muted)]">إجمالي الصفوف</div>
-                <div className="mt-1 font-num text-base font-bold">{formatIntEn(mosqueSummary.totalRowCount)} صف</div>
-                <div className="mt-0.5 text-[10px] text-[var(--fp-muted)]">{formatNum(mosqueSummary.totalRowLinearM)} m طولي</div>
+                <div className="text-[11px] text-[var(--fp-muted)]">الصفوف القابلة للصلاة</div>
+                <div className="mt-1 font-num text-base font-bold" data-testid="mosque-usable-rows-kpi">
+                  {formatIntEn(mosqueSummary.totalUsableRowCount)} صف
+                </div>
+                <div className="mt-0.5 text-[10px] text-[var(--fp-muted)]">
+                  {formatNum(mosqueSummary.totalRowLinearM)} m طولي
+                  {mosqueSummary.totalInstallRowCount !== mosqueSummary.totalUsableRowCount
+                    ? ` · شرائح التركيب: ${formatIntEn(mosqueSummary.totalInstallRowCount)}`
+                    : ''}
+                </div>
               </div>
             </>
           )}
@@ -1188,34 +1287,47 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
 
           <div className="rounded-xl border border-[var(--fp-border)] bg-[var(--fp-surface-alt)] p-3">
             <div className="text-[11px] text-[var(--fp-muted)]">قيمة الخامة</div>
-            <div className="mt-1 font-num text-base font-bold">{formatCurrency(pricingSummary.materialCost)}</div>
+            <div className="mt-1 font-num text-base font-bold">
+              {isBlocked ? 'موقوف' : formatCurrency(pricingSummary.materialCost)}
+            </div>
             <div className="mt-0.5 text-[10px] text-[var(--fp-muted)]">{activeProject.config.materialPricePerM2} SAR/m²</div>
           </div>
           <div className="rounded-xl border border-[var(--fp-border)] bg-[var(--fp-surface-alt)] p-3">
             <div className="text-[11px] text-[var(--fp-muted)]">اللباد + التركيب</div>
-            <div className="mt-1 font-num text-base font-bold">{formatCurrency(pricingSummary.underlayCost + pricingSummary.installCost)}</div>
+            <div className="mt-1 font-num text-base font-bold">
+              {isBlocked ? 'موقوف' : formatCurrency(pricingSummary.underlayCost + pricingSummary.installCost)}
+            </div>
             <div className="mt-0.5 text-[10px] text-[var(--fp-muted)]">
               لباد {formatCurrency(pricingSummary.underlayCost)} · تركيب {formatCurrency(pricingSummary.installCost)}
             </div>
           </div>
           <div className="rounded-xl border border-[var(--fp-border)] bg-[var(--fp-surface-alt)] p-3">
             <div className="text-[11px] text-[var(--fp-muted)]">الإضافات والنقل</div>
-            <div className="mt-1 font-num text-base font-bold">{formatCurrency(extrasSummary.totalExtrasCost + pricingSummary.transportCost)}</div>
+            <div className="mt-1 font-num text-base font-bold">
+              {isBlocked ? 'موقوف' : formatCurrency(extrasSummary.totalExtrasCost + pricingSummary.transportCost)}
+            </div>
             <div className="mt-0.5 text-[10px] text-[var(--fp-muted)]">
               إضافات {formatCurrency(extrasSummary.totalExtrasCost)} · نقل {formatCurrency(pricingSummary.transportCost)}
             </div>
           </div>
           <div className="rounded-xl border border-[var(--fp-border)] bg-[var(--fp-surface-alt)] p-3">
             <div className="text-[11px] text-[var(--fp-muted)]">الضريبة ({activeProject.config.vatRatePct}%)</div>
-            <div className="mt-1 font-num text-base font-bold">{formatCurrency(pricingSummary.vatAmount)}</div>
+            <div className="mt-1 font-num text-base font-bold">
+              {isBlocked ? 'موقوف' : formatCurrency(pricingSummary.vatAmount)}
+            </div>
             <div className="mt-0.5 text-[10px] text-[var(--fp-muted)]">قبل الضريبة {formatCurrency(pricingSummary.subtotalBeforeTax)}</div>
           </div>
-          <div className="rounded-xl border border-[var(--fp-gold)]/50 bg-amber-500/10 p-3">
+          <div className={`rounded-xl border p-3 ${isBlocked ? 'border-red-500/50 bg-red-500/10' : 'border-[var(--fp-gold)]/50 bg-amber-500/10'}`}>
             <div className="text-[11px] text-[var(--fp-muted)]">الإجمالي النهائي</div>
-            <div className="mt-1 font-num text-base font-bold text-[var(--fp-gold)]" data-testid="grand-total-kpi">
-              {formatCurrency(pricingSummary.grandTotal)}
+            <div
+              className={`mt-1 font-num text-base font-bold ${isBlocked ? 'text-red-400' : 'text-[var(--fp-gold)]'}`}
+              data-testid="grand-total-kpi"
+            >
+              {isBlocked ? 'موقوف (خطأ هندسي)' : formatCurrency(pricingSummary.grandTotal)}
             </div>
-            <div className="mt-0.5 text-[10px] text-[var(--fp-muted)]">شامل الضريبة</div>
+            <div className="mt-0.5 text-[10px] text-[var(--fp-muted)]">
+              {isBlocked ? 'عالج الأخطاء أعلاه لإصدار التسعير' : 'شامل الضريبة'}
+            </div>
           </div>
         </div>
 

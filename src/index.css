@@ -42,7 +42,7 @@ html.dark {
     font-family: 'Cairo', system-ui, -apple-system, sans-serif;
     background-color: var(--fp-bg);
     color: var(--fp-text);
-    overflow-x: hidden;
+    overflow-x: clip;
     -webkit-font-smoothing: antialiased;
   }
 
