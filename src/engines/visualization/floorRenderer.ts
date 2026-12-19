@@ -10,12 +10,18 @@ import {
   ViewportTransform,
 } from './homography';
 
+import {
+  drawAreaRugEditingOverlays,
+  drawAreaRugPerspectiveLayer,
+} from '../areaRug/rugRenderer';
+
 export interface RenderResources {
   sceneImage: HTMLImageElement | null;
   maskImage: HTMLImageElement | null;
   textureA: HTMLImageElement | null;
   textureB: HTMLImageElement | null;
   propImages: Map<string, HTMLImageElement>;
+  rugImages?: Map<string, HTMLImageElement>;
 }
 
 export interface RenderOptions {
@@ -25,6 +31,8 @@ export interface RenderOptions {
   panX: number;
   panY: number;
   hoveredHandle?: { type: 'poly' | 'quad'; index: number } | null;
+  rugSelectedId?: string | null;
+  rugHoveredHandle?: { type: 'move' | 'resize' | 'rotate' | 'quad'; index?: number } | null;
   tracingPoly?: Point2D[] | null;
 }
 
@@ -752,26 +760,31 @@ export function renderStudioCanvas(
 
     drawBackgroundScene(ctx, resources.sceneImage);
 
-    if (side === 'A') {
-      drawPerspectiveLayer(
-        ctx,
-        resources.textureA,
-        state.layerA,
-        state.floorPoly,
-        state.perspectiveQuad,
-        state.roomLengthM,
-        state.roomWidthM,
-      );
-    } else if (side === 'B') {
-      drawPerspectiveLayer(
-        ctx,
-        resources.textureB,
-        state.layerB,
-        state.floorPoly,
-        state.perspectiveQuad,
-        state.roomLengthM,
-        state.roomWidthM,
-      );
+    const drawSideFloor = (side: 'A' | 'B') => {
+      const layer = side === 'A' ? state.layerA : state.layerB;
+      if (layer.layingMode === 'center_rug' && !state.areaRugLayout?.legacyRepeatMode) {
+        drawAreaRugPerspectiveLayer(ctx, state, side, layer, resources, {
+          cleanExport: options.cleanExport,
+          activeTool: options.activeTool,
+          zoom: options.zoom,
+          selectedRugId: options.rugSelectedId,
+          hoveredHandle: options.rugHoveredHandle,
+        });
+      } else {
+        drawPerspectiveLayer(
+          ctx,
+          side === 'A' ? resources.textureA : resources.textureB,
+          layer,
+          state.floorPoly,
+          state.perspectiveQuad,
+          state.roomLengthM,
+          state.roomWidthM,
+        );
+      }
+    };
+
+    if (side === 'A' || side === 'B') {
+      drawSideFloor(side);
     }
 
     drawProps(ctx, state, resources, options);
@@ -793,6 +806,23 @@ export function renderStudioCanvas(
     }
 
     drawEditingOverlays(ctx, state, options);
+    if (side === 'A') {
+      drawAreaRugEditingOverlays(ctx, state, state.layerA, {
+        cleanExport: options.cleanExport,
+        activeTool: options.activeTool,
+        zoom: options.zoom,
+        selectedRugId: options.rugSelectedId,
+        hoveredHandle: options.rugHoveredHandle,
+      });
+    } else if (side === 'B') {
+      drawAreaRugEditingOverlays(ctx, state, state.layerB, {
+        cleanExport: options.cleanExport,
+        activeTool: options.activeTool,
+        zoom: options.zoom,
+        selectedRugId: options.rugSelectedId,
+        hoveredHandle: options.rugHoveredHandle,
+      });
+    }
     ctx.restore();
   };
 
@@ -808,15 +838,24 @@ export function renderStudioCanvas(
       ctx.scale(s, s);
       ctx.translate(-SCENE_CANVAS_WIDTH / 2, -SCENE_CANVAS_HEIGHT / 2);
       drawBackgroundScene(ctx, resources.sceneImage);
-      drawPerspectiveLayer(
-        ctx,
-        side === 'A' ? resources.textureA : resources.textureB,
-        side === 'A' ? state.layerA : state.layerB,
-        state.floorPoly,
-        state.perspectiveQuad,
-        state.roomLengthM,
-        state.roomWidthM,
-      );
+      const sideLayer = side === 'A' ? state.layerA : state.layerB;
+      if (sideLayer.layingMode === 'center_rug' && !state.areaRugLayout?.legacyRepeatMode) {
+        drawAreaRugPerspectiveLayer(ctx, state, side, sideLayer, resources, {
+          cleanExport: true,
+          activeTool: options.activeTool,
+          zoom: 1,
+        });
+      } else {
+        drawPerspectiveLayer(
+          ctx,
+          side === 'A' ? resources.textureA : resources.textureB,
+          sideLayer,
+          state.floorPoly,
+          state.perspectiveQuad,
+          state.roomLengthM,
+          state.roomWidthM,
+        );
+      }
       drawProps(ctx, state, resources, { ...options, cleanExport: true });
       if (resources.maskImage) {
         const ms = Math.max(

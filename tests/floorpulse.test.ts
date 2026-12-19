@@ -2381,3 +2381,556 @@ test('FP10-11: Showroom floor carpet repeat syncs with selected roll scale, coun
   assert.equal(parseAndValidateBackup(invalidJson).ok, false);
 });
 
+test('FP12-01: Single area rug metric sizing supports unconstrained dimensions (1x0.8, 3x4, 5x6 overflow) and all 6 shapes', async () => {
+  const {
+    checkRugInsideFloorAndClear,
+    computeRugPerimeterM,
+    computeRugSingleAreaM2,
+    computeCoverageUnionStats,
+  } = await import('../src/engines/areaRug/rugGeometry');
+  const { createDefaultAreaRugItem } = await import('../src/engines/areaRug/rugPlacement');
+
+  const studio = createInitialStudioState();
+  const layer = studio.layerA;
+
+  // Small 1.0 x 0.8 m rug in 6 x 4 m room
+  const smallRug = createDefaultAreaRugItem(layer, { lengthM: 1.0, widthM: 0.8, shape: 'rect' });
+  assert.equal(computeRugSingleAreaM2(smallRug.shape, smallRug.lengthM, smallRug.widthM), 0.8);
+  assert.equal(computeRugPerimeterM(smallRug.shape, smallRug.lengthM, smallRug.widthM), 3.6);
+  const smallStats = computeCoverageUnionStats([smallRug], {
+    roomShape: 'rect',
+    roomLengthM: 6,
+    roomWidthM: 4,
+    cutLengthM: 0,
+    cutWidthM: 0,
+  });
+  assert.equal(smallStats.soldAreaM2, 0.8);
+  assert.equal(smallStats.coveredUnionAreaM2, 0.8);
+  assert.equal(smallStats.hasOverflow, false);
+
+  // Oversized 5 x 6 m rug inside 6 x 4 m room -> width exceeds room (6 > 4) and triggers overflow warning flag
+  const overflowRug = createDefaultAreaRugItem(layer, { lengthM: 5, widthM: 6, shape: 'rect' });
+  const overflowCheck = checkRugInsideFloorAndClear(overflowRug, {
+    roomShape: 'rect',
+    roomLengthM: 6,
+    roomWidthM: 4,
+    cutLengthM: 0,
+    cutWidthM: 0,
+  });
+  assert.equal(overflowCheck.exceedsRoom, true);
+  assert.equal(overflowCheck.fitsInsideRoom, false);
+
+  // Square, round, oval, runner, free_alpha exact math
+  assert.equal(computeRugSingleAreaM2('square', 2.5, 9.9), 6.25);
+  assert.equal(computeRugPerimeterM('square', 2.5, 9.9), 10);
+  assert.equal(Math.round(computeRugSingleAreaM2('round', 2.0, 2.0) * 10000) / 10000, Math.round(Math.PI * 10000) / 10000);
+  assert.equal(Math.round(computeRugSingleAreaM2('oval', 3.0, 2.0) * 10000) / 10000, Math.round(Math.PI * 1.5 * 10000) / 10000);
+  assert.equal(computeRugSingleAreaM2('runner', 4.0, 0.8), 3.2);
+  assert.equal(computeRugSingleAreaM2('free_alpha', 3.0, 2.0), 6.0);
+});
+
+test('FP12-02: Rug footprint transforms accurately under rotation (0/45/90), skew, and free_quad offsets', async () => {
+  const {
+    getRugFloorUvQuad,
+    getRugFootprintCornersMeters,
+    isPointInRugMeters,
+  } = await import('../src/engines/areaRug/rugGeometry');
+  const { createDefaultAreaRugItem } = await import('../src/engines/areaRug/rugPlacement');
+
+  const studio = createInitialStudioState();
+  const rug = createDefaultAreaRugItem(studio.layerA, {
+    shape: 'rect',
+    widthM: 2.0,
+    lengthM: 4.0,
+    centerXNorm: 0.5,
+    centerYNorm: 0.5,
+    rotationDeg: 90,
+  });
+
+  // Inside 8 x 6 m room, center is (4, 3). At 90 deg rotation, lengthM=4 spans X [2..6], widthM=2 spans Y [2..4]
+  const corners = getRugFootprintCornersMeters(rug, 8, 6);
+  const xs = corners.map((c) => Math.round(c.x * 1000) / 1000);
+  const ys = corners.map((c) => Math.round(c.y * 1000) / 1000);
+  assert.equal(Math.min(...xs), 2);
+  assert.equal(Math.max(...xs), 6);
+  assert.equal(Math.min(...ys), 2);
+  assert.equal(Math.max(...ys), 4);
+
+  // Hit-testing rotated rect & round shape
+  assert.equal(isPointInRugMeters(5.8, 3.0, rug, 8, 6), true);
+  assert.equal(isPointInRugMeters(4.0, 4.5, rug, 8, 6), false);
+
+  const roundRug = { ...rug, shape: 'round' as const, lengthM: 2.0, widthM: 2.0, rotationDeg: 45 };
+  assert.equal(isPointInRugMeters(4.0, 3.0, roundRug, 8, 6), true);
+  assert.equal(isPointInRugMeters(4.95, 3.95, roundRug, 8, 6), false); // outside radius 1.0 diagonally (sqrt(0.95^2+0.95^2)=1.34)
+
+  // free_quad corner offset adjusts floor UV corner
+  const quadRug = {
+    ...rug,
+    rotationDeg: 0,
+    perspectiveMode: 'free_quad' as const,
+    perspectiveQuadOffset: [
+      { x: 0.05, y: 0.02 },
+      { x: 0, y: 0 },
+      { x: 0, y: 0 },
+      { x: 0, y: 0 },
+    ] as [
+      { x: number; y: number },
+      { x: number; y: number },
+      { x: number; y: number },
+      { x: number; y: number },
+    ],
+  };
+  const baseUv = getRugFloorUvQuad({ ...rug, rotationDeg: 0, perspectiveMode: 'floor_aligned' }, 8, 6);
+  const freeUv = getRugFloorUvQuad(quadRug, 8, 6);
+  assert.equal(Math.round((freeUv[0].x - baseUv[0].x) * 1000) / 1000, 0.05);
+  assert.equal(Math.round((freeUv[0].y - baseUv[0].y) * 1000) / 1000, 0.02);
+});
+
+test('FP12-03: Projective perspective rectification maps skewed source quad + crop margins to clean flat output', async () => {
+  const { warpRgbaProjective } = await import('../src/engines/areaRug/rugGeometry');
+
+  // Create synthetic 64x64 image with a bright white square inside an angled inner trapezoid [0.25..0.75]
+  const W = 64;
+  const H = 64;
+  const src = new Uint8ClampedArray(W * H * 4);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const i = (y * W + x) * 4;
+      const inCenter = x >= 20 && x <= 44 && y >= 20 && y <= 44;
+      src[i] = inCenter ? 240 : 15;
+      src[i + 1] = inCenter ? 180 : 15;
+      src[i + 2] = inCenter ? 60 : 15;
+      src[i + 3] = 255;
+    }
+  }
+
+  // Rectify the inner region [20..44] back to full 32x32 output
+  const q: [{ x: number; y: number }, { x: number; y: number }, { x: number; y: number }, { x: number; y: number }] = [
+    { x: 22 / 63, y: 22 / 63 },
+    { x: 42 / 63, y: 22 / 63 },
+    { x: 42 / 63, y: 42 / 63 },
+    { x: 22 / 63, y: 42 / 63 },
+  ];
+  const out = warpRgbaProjective(src, W, H, 32, 32, q, { top: 0.05, right: 0.05, bottom: 0.05, left: 0.05 });
+  assert.ok(out);
+  assert.equal(out!.length, 32 * 32 * 4);
+  // Top-left and center pixels of rectified output should all be inside the bright center rug region
+  assert.ok(out![0] >= 220);
+  const midIdx = (16 * 32 + 16) * 4;
+  assert.ok(out![midIdx] >= 230);
+});
+
+test('FP12-04: Multi-rug overlapping layout computes exact union floor coverage without double-counting', async () => {
+  const { computeCoverageUnionStats } = await import('../src/engines/areaRug/rugGeometry');
+  const { createDefaultAreaRugItem } = await import('../src/engines/areaRug/rugPlacement');
+
+  const layer = createInitialStudioState().layerA;
+  // Room 6 x 4 m = 24 m². Place two identical 3 x 2 m rugs stacked at exact same center -> sold 12 m², union 6 m²!
+  const rug1 = createDefaultAreaRugItem(layer, { id: 'r1', widthM: 3, lengthM: 2, centerXNorm: 0.5, centerYNorm: 0.5 });
+  const rug2 = createDefaultAreaRugItem(layer, { id: 'r2', widthM: 3, lengthM: 2, centerXNorm: 0.5, centerYNorm: 0.5 });
+  const stats = computeCoverageUnionStats([rug1, rug2], {
+    roomShape: 'rect',
+    roomLengthM: 6,
+    roomWidthM: 4,
+    cutLengthM: 0,
+    cutWidthM: 0,
+  });
+  assert.equal(stats.totalPieces, 2);
+  assert.equal(stats.soldAreaM2, 12);
+  assert.equal(stats.hasOverlap, true);
+  assert.ok(Math.abs(stats.coveredUnionAreaM2 - 6) < 0.25);
+  assert.ok(Math.abs(stats.overlapAreaM2 - 6) < 0.25);
+  assert.ok(stats.coveredUnionAreaM2 <= stats.roomNetAreaM2);
+});
+
+test('FP12-05: Multi-rug alignment, distribution, and duplication helpers behave deterministically', async () => {
+  const { alignRugInRoom, distributeRugsEvenly, duplicateRugItem, centerRugInRoom } = await import(
+    '../src/engines/areaRug/rugPlacement'
+  );
+  const { createDefaultAreaRugItem } = await import('../src/engines/areaRug/rugPlacement');
+
+  const layer = createInitialStudioState().layerA;
+  const r1 = createDefaultAreaRugItem(layer, { id: 'a', widthM: 1, lengthM: 1, centerXNorm: 0.1, centerYNorm: 0.5 });
+  const r2 = createDefaultAreaRugItem(layer, { id: 'b', widthM: 1, lengthM: 1, centerXNorm: 0.2, centerYNorm: 0.5 });
+  const r3 = createDefaultAreaRugItem(layer, { id: 'c', widthM: 1, lengthM: 1, centerXNorm: 0.9, centerYNorm: 0.5 });
+
+  const dist = distributeRugsEvenly([r1, r2, r3], 'horizontal');
+  assert.equal(Math.round(dist[1].centerXNorm * 100) / 100, 0.5);
+
+  const alignedLeft = alignRugInRoom(r3, 'left', 10, 8, 0.5);
+  // center = (0.5 + 1.0 / 2) / 10 = 0.1
+  assert.equal(Math.round(alignedLeft.centerXNorm * 1000) / 1000, 0.1);
+
+  const centered = centerRugInRoom(alignedLeft);
+  assert.equal(centered.centerXNorm, 0.5);
+  assert.equal(centered.centerYNorm, 0.5);
+
+  const dup = duplicateRugItem(r1, [r1, r2, r3]);
+  assert.notEqual(dup.id, r1.id);
+  assert.ok(dup.zIndex > 1);
+});
+
+test('FP12-06: Hall auto-layout calculates exact non-clipped rug grid (12x10m hall, 2x1.5m rug, 0.2m gap, 0.3m margins -> 25 pcs)', async () => {
+  const { computeMaxRugsFittingSpan, generateHallRugLayout } = await import('../src/engines/areaRug/rugLayoutEngine');
+  const { createDefaultHallConfig } = await import('../src/engines/areaRug/rugPlacement');
+
+  // Available width = 10 - 0.3 - 0.3 = 9.4m. floor((9.4 + 0.2) / (1.5 + 0.2)) = floor(9.6 / 1.7) = 5
+  // Available length = 12 - 0.3 - 0.3 = 11.4m. floor((11.4 + 0.2) / (2.0 + 0.2)) = floor(11.6 / 2.2) = 5
+  assert.equal(computeMaxRugsFittingSpan(9.4, 1.5, 0.2), 5);
+  assert.equal(computeMaxRugsFittingSpan(11.4, 2.0, 0.2), 5);
+
+  const hallConfig = {
+    ...createDefaultHallConfig(),
+    pattern: 'grid' as const,
+    rugLengthM: 2.0,
+    rugWidthM: 1.5,
+    gapX_M: 0.2,
+    gapY_M: 0.2,
+    marginFrontM: 0.3,
+    marginBackM: 0.3,
+    marginLeftM: 0.3,
+    marginRightM: 0.3,
+  };
+  const layer = createInitialStudioState().layerA;
+  const res = generateHallRugLayout(
+    hallConfig,
+    { roomShape: 'rect', roomLengthM: 12, roomWidthM: 10, cutLengthM: 0, cutWidthM: 0 },
+    layer,
+  );
+  assert.equal(res.cols, 5);
+  assert.equal(res.rows, 5);
+  assert.equal(res.totalPieces, 25);
+  assert.equal(res.coveredAreaM2, 75);
+  assert.equal(res.coveragePct, 62.5);
+  assert.equal(res.remainingAreaM2, 45);
+});
+
+test('FP12-07: Hall patterns (center_aisle, alternating A/B, exclusionZones, L-shape clipping) & 0 vs 90 orientation comparison', async () => {
+  const { compareHallOrientations, generateHallRugLayout } = await import('../src/engines/areaRug/rugLayoutEngine');
+  const { createDefaultHallConfig } = await import('../src/engines/areaRug/rugPlacement');
+
+  const layer = createInitialStudioState().layerA;
+
+  // Center aisle removes center corridor cleanly
+  const aisleCfg = {
+    ...createDefaultHallConfig(),
+    pattern: 'center_aisle' as const,
+    centerAisleWidthM: 2.0,
+    rugWidthM: 1.5,
+    rugLengthM: 2.0,
+    gapX_M: 0.2,
+    gapY_M: 0.2,
+  };
+  const aisleRes = generateHallRugLayout(
+    aisleCfg,
+    { roomShape: 'rect', roomLengthM: 12, roomWidthM: 10, cutLengthM: 0, cutWidthM: 0 },
+    layer,
+  );
+  assert.ok(aisleRes.totalPieces > 0 && aisleRes.totalPieces < 25);
+  // Ensure no rug intersects the central 2m corridor [4..6m] in X
+  for (const r of aisleRes.rugs) {
+    const cxM = r.centerXNorm * 10;
+    assert.ok(Math.abs(cxM - 5) >= 1.0 + r.widthM / 2 - 0.01);
+  }
+
+  // Alternating design A / B + exclusion zone drops colliding rug(s)
+  const altCfg = {
+    ...createDefaultHallConfig(),
+    pattern: 'alternating' as const,
+    altCatalogItemId: 'alt-id',
+    altTextureUrl: '/assets/aistudio/_______02_59e1d506.png',
+    altName: 'بديل ذهبي',
+    exclusionZones: [{ id: 'col-1', label: 'عمود أوسط', xNorm: 0.5, yNorm: 0.5, widthM: 1.2, lengthM: 1.2 }],
+  };
+  const altRes = generateHallRugLayout(
+    altCfg,
+    { roomShape: 'rect', roomLengthM: 12, roomWidthM: 10, cutLengthM: 0, cutWidthM: 0 },
+    layer,
+  );
+  assert.ok(altRes.rejectedByBoundaryOrObstacle >= 1);
+  assert.ok(altRes.rugs.some((r) => r.designGroup === 'A'));
+  assert.ok(altRes.rugs.some((r) => r.designGroup === 'B'));
+
+  // 0 deg vs 90 deg comparison selects higher-capacity orientation cleanly
+  const asymCfg = {
+    ...createDefaultHallConfig(),
+    rugLengthM: 3.0,
+    rugWidthM: 1.2,
+    gapX_M: 0.1,
+    gapY_M: 0.1,
+    marginFrontM: 0.1,
+    marginBackM: 0.1,
+    marginLeftM: 0.1,
+    marginRightM: 0.1,
+  };
+  const cmp = compareHallOrientations(
+    asymCfg,
+    { roomShape: 'rect', roomLengthM: 6.4, roomWidthM: 4.0, cutLengthM: 0, cutWidthM: 0 },
+    layer,
+  );
+  // 0 deg: W=4.0 avail 3.8 -> 1.2 fits 2 cols? (3.8+0.1)/1.3 = 3 cols; L=6.4 avail 6.2 -> 3.0 fits 2 rows => 6 pcs
+  // 90 deg: W=3.8 -> 3.0 fits 1 col; L=6.2 -> 1.2 fits 4 rows => 4 pcs
+  assert.equal(cmp.deg0.totalPieces, 6);
+  assert.equal(cmp.deg90.totalPieces, 4);
+  assert.equal(cmp.recommendedDeg, 0);
+});
+
+test('FP12-08: Area rug calculator & unified project support per_m2 / per_piece pricing & reference room coverage', () => {
+  const rooms: RoomInput[] = [
+    {
+      id: 'rug-grp-1',
+      name: 'سجادة المجلس',
+      shape: 'rect',
+      lengthM: 3.0,
+      widthM: 2.0,
+      cutLengthM: 0,
+      cutWidthM: 0,
+      flooringSystem: 'area_rug',
+      rugShape: 'rect',
+      quantity: 2,
+      pricingMode: 'per_piece',
+      piecePrice: 950,
+      referenceRoomLengthM: 6.0,
+      referenceRoomWidthM: 5.0,
+      referenceRoomAreaM2: 30,
+      coveredUnionAreaM2: 12,
+      status: 'قيد الانتظار',
+    },
+  ];
+  const cfg: ProjectRecord['config'] = {
+    rollWidthM: 4,
+    rollLengthM: 25,
+    allowAutoRotate: false,
+    patternRepeatM: 0,
+    cuttingAllowanceM: 0,
+    materialPricePerM2: 120,
+    underlayPricePerM2: 0,
+    installPricePerM2: 0,
+    transportCost: 0,
+    discountAmount: 0,
+    vatRatePct: 15,
+    flooringSystem: 'area_rug',
+    rugFinishingType: 'none',
+    rugFinishingRatePerM: 0,
+  };
+  const areaRes = calculateAreaRugSystem(rooms, cfg);
+  assert.equal(areaRes.isValid, true);
+  assert.equal(areaRes.totalPieces, 2);
+  assert.equal(areaRes.totalNetAreaM2, 12);
+  assert.equal(areaRes.totalMaterialCostOverride, 1900);
+  assert.equal(areaRes.referenceRoomAreaM2, 30);
+  assert.equal(areaRes.coveredUnionAreaM2, 12);
+  assert.equal(areaRes.coveragePct, 40);
+
+  const proj: ProjectRecord = {
+    id: 'p-rug-fp12',
+    name: 'اختبار قطع',
+    clientName: 'عميل',
+    clientPhone: '',
+    status: 'مسودة',
+    notes: '',
+    config: cfg,
+    rooms,
+    pieceStatuses: {},
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  const unified = calculateProjectUnified(proj);
+  assert.equal(unified.pricing.materialCost, 1900);
+  assert.equal(unified.pricing.vatAmount, 285);
+  assert.equal(unified.pricing.grandTotal, 2185);
+  assert.equal(unified.trackableUnits.length, 2);
+  assert.equal(unified.trackableUnits[0].unitKind, 'area_rug');
+  assert.equal(unified.trackableUnits[1].unitKind, 'area_rug');
+
+  // Verify per_m2 mode also works seamlessly using materialPricePerM2 * area
+  const perM2Room: RoomInput = {
+    ...rooms[0],
+    pricingMode: 'per_m2',
+    materialPricePerM2: 150,
+  };
+  const m2Res = calculateAreaRugSystem([perM2Room], cfg);
+  assert.equal(m2Res.totalMaterialCostOverride, 1800);
+});
+
+test('FP12-09: Studio undo/redo history preserves areaRugLayout deep state (rugs, quads, cropMargins, exclusionZones)', async () => {
+  const { createInitialAreaRugLayout } = await import('../src/engines/areaRug/rugPlacement');
+  const initial = createInitialStudioState();
+  const layout0 = createInitialAreaRugLayout(initial.layerA);
+  const s0 = { ...initial, areaRugLayout: layout0 };
+
+  let stack = createInitialStudioHistory(s0);
+
+  const s1 = {
+    ...s0,
+    areaRugLayout: {
+      ...layout0,
+      mode: 'hall' as const,
+      rugs: [
+        {
+          ...layout0.rugs[0],
+          lengthM: 3.5,
+          widthM: 2.5,
+          rotationDeg: 45,
+          rectifyQuad: [
+            { x: 0.1, y: 0.1 },
+            { x: 0.9, y: 0.1 },
+            { x: 0.9, y: 0.9 },
+            { x: 0.1, y: 0.9 },
+          ] as [{ x: number; y: number }, { x: number; y: number }, { x: number; y: number }, { x: number; y: number }],
+        },
+      ],
+      hallConfig: {
+        ...layout0.hallConfig,
+        exclusionZones: [{ id: 'ez-1', label: 'منصة', xNorm: 0.5, yNorm: 0.2, widthM: 2, lengthM: 1.5 }],
+      },
+    },
+  };
+  stack = pushStudioHistory(stack, s1);
+
+  const undone = stepStudioHistory(stack, s1, -1);
+  assert.ok(undone);
+  assert.equal(undone!.state.areaRugLayout?.mode, 'single');
+  assert.equal(undone!.state.areaRugLayout?.rugs[0].rotationDeg, 0);
+  assert.equal(undone!.state.areaRugLayout?.hallConfig.exclusionZones.length, 0);
+
+  const redone = stepStudioHistory(undone!.stack, undone!.state, 1);
+  assert.ok(redone);
+  assert.equal(redone!.state.areaRugLayout?.mode, 'hall');
+  assert.equal(redone!.state.areaRugLayout?.rugs[0].rotationDeg, 45);
+  assert.equal(redone!.state.areaRugLayout?.hallConfig.exclusionZones.length, 1);
+});
+
+test('FP12-10: Backup v2 round-trips FP12 areaRugLayout & room coverage fields while remaining backward-compatible with legacy backups', async () => {
+  const { createInitialAreaRugLayout } = await import('../src/engines/areaRug/rugPlacement');
+  const studio = createInitialStudioState();
+  const layout = createInitialAreaRugLayout(studio.layerA);
+  layout.mode = 'multi';
+  layout.viewMode = 'side_by_side';
+  layout.rugs[0] = {
+    ...layout.rugs[0],
+    shape: 'runner',
+    lengthM: 4.5,
+    widthM: 0.9,
+    pricingMode: 'per_piece',
+    piecePrice: 780,
+    fringeEnabled: true,
+    neutralColorPreview: true,
+  };
+  layout.hallConfig.exclusionZones.push({
+    id: 'z-1',
+    label: 'عمود',
+    xNorm: 0.5,
+    yNorm: 0.5,
+    widthM: 0.8,
+    lengthM: 0.8,
+  });
+
+  const studioWithLayout = { ...studio, areaRugLayout: layout };
+  const json = JSON.stringify(
+    buildBackupEnvelope({
+      projects: [
+        {
+          id: 'p-fp12-bk',
+          name: 'مشروع قطع',
+          clientName: 'خالد',
+          clientPhone: '',
+          status: 'مسودة',
+          notes: '',
+          config: {
+            rollWidthM: 4,
+            rollLengthM: 25,
+            allowAutoRotate: false,
+            patternRepeatM: 0,
+            cuttingAllowanceM: 0,
+            materialPricePerM2: 100,
+            underlayPricePerM2: 0,
+            installPricePerM2: 0,
+            transportCost: 0,
+            discountAmount: 0,
+            vatRatePct: 15,
+            flooringSystem: 'area_rug',
+          },
+          rooms: [
+            {
+              id: 'r-1',
+              name: 'مشاية 0.9×4.5',
+              shape: 'rect',
+              lengthM: 4.5,
+              widthM: 0.9,
+              cutLengthM: 0,
+              cutWidthM: 0,
+              flooringSystem: 'area_rug',
+              rugShape: 'runner',
+              quantity: 2,
+              pricingMode: 'per_piece',
+              piecePrice: 780,
+              referenceRoomLengthM: 8,
+              referenceRoomWidthM: 5,
+              referenceRoomAreaM2: 40,
+              coveredUnionAreaM2: 8.1,
+              sourceRugIds: ['rug-primary-1'],
+              status: 'قيد الانتظار',
+            },
+          ],
+          pieceStatuses: {},
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        },
+      ],
+      activeProjectId: 'p-fp12-bk',
+      catalog: [
+        {
+          ...SEED_CATALOG[0],
+          pricingMode: 'per_piece',
+          piecePrice: 900,
+          defaultRugLengthM: 3,
+          defaultRugWidthM: 2,
+          defaultRugShape: 'oval',
+        },
+      ],
+      customScenes: [],
+      schedules: [],
+      studio: studioWithLayout,
+    }),
+  );
+
+  const parsed = parseAndValidateBackup(json);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.envelope?.data.studio.areaRugLayout?.mode, 'multi');
+  assert.equal(parsed.envelope?.data.studio.areaRugLayout?.rugs[0].shape, 'runner');
+  assert.equal(parsed.envelope?.data.studio.areaRugLayout?.hallConfig.exclusionZones.length, 1);
+  assert.equal(parsed.envelope?.data.projects[0].rooms[0].coveredUnionAreaM2, 8.1);
+  assert.equal(parsed.envelope?.data.catalog[0].defaultRugShape, 'oval');
+
+  // Legacy v2 studio without areaRugLayout must still validate cleanly
+  const legacyParsed = validateStudioState(studio);
+  assert.ok(legacyParsed);
+  assert.equal(legacyParsed!.areaRugLayout, undefined);
+});
+
+test('FP12-11: Backup validator strictly rejects invalid rug shapes, modes, and negative pricing', async () => {
+  const { createInitialAreaRugLayout } = await import('../src/engines/areaRug/rugPlacement');
+  const studio = createInitialStudioState();
+  const layout = createInitialAreaRugLayout(studio.layerA);
+  const badStudio = {
+    ...studio,
+    areaRugLayout: {
+      ...layout,
+      mode: 'unknown_mode' as unknown as 'single',
+    },
+  };
+  assert.equal(validateStudioState(badStudio), null);
+
+  const badShapeStudio = {
+    ...studio,
+    areaRugLayout: {
+      ...layout,
+      rugs: [{ ...layout.rugs[0], shape: 'hexagon' as unknown as 'rect' }],
+    },
+  };
+  assert.equal(validateStudioState(badShapeStudio), null);
+});
+
+

@@ -19,7 +19,21 @@ export type FlooringSystem = 'roll' | 'mosque' | 'tiles' | 'area_rug';
 
 export type TilePattern = 'monolithic' | 'quarter_turn' | 'ashlar' | 'brick' | 'herringbone';
 
-export type AreaRugShape = 'rect' | 'round' | 'oval';
+export type AreaRugShape = 'rect' | 'square' | 'round' | 'oval' | 'runner' | 'free_alpha';
+
+export type RugPricingMode = 'per_m2' | 'per_piece';
+
+export type AreaRugLayoutMode = 'single' | 'multi' | 'hall';
+
+export type HallLayoutPattern =
+  | 'grid'
+  | 'full_coverage'
+  | 'center_aisle'
+  | 'side_aisles'
+  | 'alternating'
+  | 'custom';
+
+export type AreaRugPerspectiveMode = 'floor_aligned' | 'free_quad';
 
 export type RugFinishingType = 'none' | 'overlock' | 'binding' | 'fringe';
 
@@ -27,7 +41,7 @@ export type LayingMode = 'wall_to_wall' | 'center_rug' | 'mosque_rows' | 'tiles_
 
 export type CompareMode = 'before_after' | 'two_models' | 'side_by_side' | 'single';
 
-export type StudioTool = 'split' | 'pan' | 'poly' | 'perspective' | 'prop';
+export type StudioTool = 'split' | 'pan' | 'poly' | 'perspective' | 'prop' | 'rug';
 
 export type BlendModeOption = 'multiply' | 'soft-light' | 'source-over';
 
@@ -104,6 +118,11 @@ export interface CatalogItem {
   color: string;
   category: MaterialCategory;
   pricePerM2: number;
+  pricingMode?: RugPricingMode;
+  piecePrice?: number;
+  defaultRugLengthM?: number;
+  defaultRugWidthM?: number;
+  defaultRugShape?: AreaRugShape;
   rollWidthM: number;
   rollLengthM: number;
   patternRepeatM: number;
@@ -121,6 +140,100 @@ export interface CatalogItem {
   defaultFinishingRatePerM?: number;
   isSeed?: boolean;
   createdAt: string;
+}
+
+export interface AreaRugCropMargins {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
+export interface StudioAreaRugItem {
+  id: string;
+  name: string;
+  sku?: string;
+  catalogItemId: string | null;
+  textureUrl: string;
+  naturalWidthPx?: number;
+  naturalHeightPx?: number;
+  /** Normalized 4 corners [TL, TR, BR, BL] in source image space [0..1] for perspective rectification */
+  rectifyQuad?: [Point2D, Point2D, Point2D, Point2D];
+  /** Optional normalized outer margin trim [0..0.45] */
+  cropMargins?: AreaRugCropMargins;
+  shape: AreaRugShape;
+  lengthM: number;
+  widthM: number;
+  aspectLocked: boolean;
+  quantity: number;
+  /** Normalized center X (0..1 across room width; 0.5 = centered) */
+  centerXNorm: number;
+  /** Normalized center Y (0..1 across room length; 0.5 = centered) */
+  centerYNorm: number;
+  rotationDeg: number;
+  perspectiveMode: AreaRugPerspectiveMode;
+  /** Optional normalized UV delta on each of the 4 floor corners when perspectiveMode === 'free_quad' */
+  perspectiveQuadOffset?: [Point2D, Point2D, Point2D, Point2D];
+  skewX: number;
+  skewY: number;
+  thicknessMm: number;
+  shadowIntensity: number;
+  shadowSoftness: number;
+  pileSheen: number;
+  fringeEnabled: boolean;
+  neutralColorPreview: boolean;
+  blendWithRoomLighting: number;
+  zIndex: number;
+  locked: boolean;
+  visible: boolean;
+  pricingMode?: RugPricingMode;
+  pricePerM2?: number;
+  piecePrice?: number;
+  finishingType?: RugFinishingType;
+  designGroup?: 'A' | 'B';
+}
+
+export interface AreaRugExclusionZone {
+  id: string;
+  label: string;
+  /** Normalized center X (0..1 across room width) */
+  xNorm: number;
+  /** Normalized center Y (0..1 across room length) */
+  yNorm: number;
+  widthM: number;
+  lengthM: number;
+}
+
+export interface AreaRugHallConfig {
+  pattern: HallLayoutPattern;
+  rugLengthM: number;
+  rugWidthM: number;
+  rugShape: AreaRugShape;
+  orientationDeg: 0 | 90;
+  gapX_M: number;
+  gapY_M: number;
+  marginFrontM: number;
+  marginBackM: number;
+  marginLeftM: number;
+  marginRightM: number;
+  centerAisleWidthM: number;
+  crossAisleWidthM: number;
+  sideAisleWidthM: number;
+  altCatalogItemId?: string | null;
+  altTextureUrl?: string;
+  altName?: string;
+  exclusionZones: AreaRugExclusionZone[];
+}
+
+export interface AreaRugLayoutState {
+  mode: AreaRugLayoutMode;
+  legacyRepeatMode?: boolean;
+  selectedRugId: string | null;
+  viewMode: 'realistic' | 'blueprint_2d' | 'side_by_side';
+  showBlueprintGrid: boolean;
+  showBlueprintDimensions: boolean;
+  rugs: StudioAreaRugItem[];
+  hallConfig: AreaRugHallConfig;
 }
 
 export interface MaterialLayerConfig {
@@ -141,6 +254,10 @@ export interface MaterialLayerConfig {
   rugLengthM?: number;
   rugWidthM?: number;
   rugShape?: AreaRugShape;
+  rugPresetId?: string;
+  rugAspectLocked?: boolean;
+  rugPricingMode?: RugPricingMode;
+  rugPiecePrice?: number;
   opacity: number;
   rotationDeg: number;
   offsetX: number;
@@ -169,6 +286,7 @@ export interface StudioState {
   splitRatio: number;
   layerA: MaterialLayerConfig;
   layerB: MaterialLayerConfig;
+  areaRugLayout?: AreaRugLayoutState;
   props: StudioProp[];
   selectedPropId: string | null;
   updatedAt: string;
@@ -189,6 +307,7 @@ export interface StudioHistorySnapshot {
   activeSide: 'A' | 'B';
   layerA: MaterialLayerConfig;
   layerB: MaterialLayerConfig;
+  areaRugLayout?: AreaRugLayoutState;
   props: StudioProp[];
 }
 
@@ -207,6 +326,13 @@ export interface RoomInput {
   tilePattern?: TilePattern;
   rugShape?: AreaRugShape;
   quantity?: number;
+  pricingMode?: RugPricingMode;
+  piecePrice?: number;
+  referenceRoomLengthM?: number;
+  referenceRoomWidthM?: number;
+  referenceRoomAreaM2?: number;
+  coveredUnionAreaM2?: number;
+  sourceRugIds?: string[];
   columnCount?: number;
   columnAreaM2?: number;
   mosqueRowWidthM?: number;

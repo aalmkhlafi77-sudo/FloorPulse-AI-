@@ -1,4 +1,10 @@
 import {
+  AreaRugCropMargins,
+  AreaRugExclusionZone,
+  AreaRugHallConfig,
+  AreaRugLayoutMode,
+  AreaRugLayoutState,
+  AreaRugPerspectiveMode,
   AreaRugShape,
   BackupEnvelope,
   BlendModeOption,
@@ -9,6 +15,7 @@ import {
   GalleryPatternOrientation,
   GalleryScaleMode,
   GalleryTemplate,
+  HallLayoutPattern,
   LayingMode,
   MaterialLayerConfig,
   PieceStatus,
@@ -21,7 +28,9 @@ import {
   RoomScene,
   RoomShape,
   RugFinishingType,
+  RugPricingMode,
   ScheduleRecord,
+  StudioAreaRugItem,
   StudioProp,
   StudioState,
   TilePattern,
@@ -59,7 +68,18 @@ const VALID_PILE_DIRECTIONS: PileDirection[] = ['directional', 'bidirectional', 
 const VALID_LAYING_MODES: LayingMode[] = ['wall_to_wall', 'center_rug', 'mosque_rows', 'tiles_grid', 'blank'];
 const VALID_FLOORING_SYSTEMS: FlooringSystem[] = ['roll', 'mosque', 'tiles', 'area_rug'];
 const VALID_TILE_PATTERNS: TilePattern[] = ['monolithic', 'quarter_turn', 'ashlar', 'brick', 'herringbone'];
-const VALID_RUG_SHAPES: AreaRugShape[] = ['rect', 'round', 'oval'];
+const VALID_RUG_SHAPES: AreaRugShape[] = ['rect', 'square', 'round', 'oval', 'runner', 'free_alpha'];
+const VALID_RUG_PRICING_MODES: RugPricingMode[] = ['per_m2', 'per_piece'];
+const VALID_AREA_RUG_LAYOUT_MODES: AreaRugLayoutMode[] = ['single', 'multi', 'hall'];
+const VALID_HALL_PATTERNS: HallLayoutPattern[] = [
+  'grid',
+  'full_coverage',
+  'center_aisle',
+  'side_aisles',
+  'alternating',
+  'custom',
+];
+const VALID_RUG_PERSPECTIVE_MODES: AreaRugPerspectiveMode[] = ['floor_aligned', 'free_quad'];
 const VALID_RUG_FINISHINGS: RugFinishingType[] = ['none', 'overlock', 'binding', 'fringe'];
 const VALID_COMPARE_MODES: CompareMode[] = ['before_after', 'two_models', 'side_by_side', 'single'];
 const VALID_BLEND_MODES: BlendModeOption[] = ['multiply', 'soft-light', 'source-over'];
@@ -189,7 +209,270 @@ function validateMaterialLayerObj(raw: unknown): MaterialLayerConfig | null {
     if (!VALID_RUG_SHAPES.includes(raw.rugShape as AreaRugShape)) return null;
     layer.rugShape = raw.rugShape as AreaRugShape;
   }
+  if (raw.rugPresetId !== undefined) {
+    if (!isSafeString(raw.rugPresetId, 120)) return null;
+    layer.rugPresetId = raw.rugPresetId;
+  }
+  if (raw.rugAspectLocked !== undefined) {
+    if (typeof raw.rugAspectLocked !== 'boolean') return null;
+    layer.rugAspectLocked = raw.rugAspectLocked;
+  }
+  if (raw.rugPricingMode !== undefined) {
+    if (!VALID_RUG_PRICING_MODES.includes(raw.rugPricingMode as RugPricingMode)) return null;
+    layer.rugPricingMode = raw.rugPricingMode as RugPricingMode;
+  }
+  if (raw.rugPiecePrice !== undefined) {
+    if (!isFiniteNonNegative(raw.rugPiecePrice)) return null;
+    layer.rugPiecePrice = raw.rugPiecePrice;
+  }
   return layer;
+}
+
+function validateStudioAreaRugItem(raw: unknown): StudioAreaRugItem | null {
+  if (!isObject(raw)) return null;
+  if (!isSafeString(raw.id, 120) || !raw.id) return null;
+  if (!isSafeString(raw.name, 200)) return null;
+  const catalogItemId =
+    raw.catalogItemId === null
+      ? null
+      : isSafeString(raw.catalogItemId, 120) && raw.catalogItemId
+        ? raw.catalogItemId
+        : undefined;
+  if (catalogItemId === undefined) return null;
+  if (!isAllowedImageSource(raw.textureUrl, { allowEmpty: true })) return null;
+  if (!VALID_RUG_SHAPES.includes(raw.shape as AreaRugShape)) return null;
+  if (!isFinitePositive(raw.lengthM) || !isFinitePositive(raw.widthM)) return null;
+  if (typeof raw.aspectLocked !== 'boolean') return null;
+  if (!isFinitePositive(raw.quantity) || !Number.isInteger(raw.quantity) || raw.quantity > 10000) return null;
+  if (!isFiniteNumber(raw.centerXNorm) || !isFiniteNumber(raw.centerYNorm)) return null;
+  if (!isFiniteNumber(raw.rotationDeg)) return null;
+  if (!VALID_RUG_PERSPECTIVE_MODES.includes(raw.perspectiveMode as AreaRugPerspectiveMode)) return null;
+  if (!isFiniteNumber(raw.skewX) || !isFiniteNumber(raw.skewY)) return null;
+  if (!isFiniteNonNegative(raw.thicknessMm) || raw.thicknessMm > 80) return null;
+  if (!isFiniteNumber(raw.shadowIntensity) || raw.shadowIntensity < 0 || raw.shadowIntensity > 1) return null;
+  if (!isFiniteNumber(raw.shadowSoftness) || raw.shadowSoftness < 0 || raw.shadowSoftness > 1) return null;
+  if (!isFiniteNumber(raw.pileSheen) || raw.pileSheen < 0 || raw.pileSheen > 1) return null;
+  if (typeof raw.fringeEnabled !== 'boolean' || typeof raw.neutralColorPreview !== 'boolean') return null;
+  if (!isFiniteNumber(raw.blendWithRoomLighting) || raw.blendWithRoomLighting < 0 || raw.blendWithRoomLighting > 1) {
+    return null;
+  }
+  if (!isFiniteNumber(raw.zIndex)) return null;
+  if (typeof raw.locked !== 'boolean' || typeof raw.visible !== 'boolean') return null;
+
+  const item: StudioAreaRugItem = {
+    id: raw.id,
+    name: raw.name,
+    catalogItemId,
+    textureUrl: raw.textureUrl,
+    shape: raw.shape as AreaRugShape,
+    lengthM: raw.lengthM,
+    widthM: raw.widthM,
+    aspectLocked: raw.aspectLocked,
+    quantity: raw.quantity,
+    centerXNorm: raw.centerXNorm,
+    centerYNorm: raw.centerYNorm,
+    rotationDeg: raw.rotationDeg,
+    perspectiveMode: raw.perspectiveMode as AreaRugPerspectiveMode,
+    skewX: raw.skewX,
+    skewY: raw.skewY,
+    thicknessMm: raw.thicknessMm,
+    shadowIntensity: raw.shadowIntensity,
+    shadowSoftness: raw.shadowSoftness,
+    pileSheen: raw.pileSheen,
+    fringeEnabled: raw.fringeEnabled,
+    neutralColorPreview: raw.neutralColorPreview,
+    blendWithRoomLighting: raw.blendWithRoomLighting,
+    zIndex: raw.zIndex,
+    locked: raw.locked,
+    visible: raw.visible,
+  };
+
+  if (raw.sku !== undefined) {
+    if (!isSafeString(raw.sku, 80)) return null;
+    item.sku = raw.sku;
+  }
+  if (raw.naturalWidthPx !== undefined) {
+    if (!isFinitePositive(raw.naturalWidthPx)) return null;
+    item.naturalWidthPx = raw.naturalWidthPx;
+  }
+  if (raw.naturalHeightPx !== undefined) {
+    if (!isFinitePositive(raw.naturalHeightPx)) return null;
+    item.naturalHeightPx = raw.naturalHeightPx;
+  }
+  if (raw.rectifyQuad !== undefined) {
+    if (!Array.isArray(raw.rectifyQuad) || raw.rectifyQuad.length !== 4 || !raw.rectifyQuad.every(isValidPoint)) {
+      return null;
+    }
+    item.rectifyQuad = raw.rectifyQuad.map((p) => ({ x: p.x, y: p.y })) as [Point2D, Point2D, Point2D, Point2D];
+  }
+  if (raw.cropMargins !== undefined) {
+    if (!isObject(raw.cropMargins)) return null;
+    const cm = raw.cropMargins as Record<string, unknown>;
+    if (
+      !isFiniteNumber(cm.top) || cm.top < 0 || cm.top > 0.45 ||
+      !isFiniteNumber(cm.right) || cm.right < 0 || cm.right > 0.45 ||
+      !isFiniteNumber(cm.bottom) || cm.bottom < 0 || cm.bottom > 0.45 ||
+      !isFiniteNumber(cm.left) || cm.left < 0 || cm.left > 0.45
+    ) {
+      return null;
+    }
+    item.cropMargins = { top: cm.top, right: cm.right, bottom: cm.bottom, left: cm.left } as AreaRugCropMargins;
+  }
+  if (raw.perspectiveQuadOffset !== undefined) {
+    if (
+      !Array.isArray(raw.perspectiveQuadOffset) ||
+      raw.perspectiveQuadOffset.length !== 4 ||
+      !raw.perspectiveQuadOffset.every(isValidPoint)
+    ) {
+      return null;
+    }
+    item.perspectiveQuadOffset = raw.perspectiveQuadOffset.map((p) => ({ x: p.x, y: p.y })) as [
+      Point2D,
+      Point2D,
+      Point2D,
+      Point2D,
+    ];
+  }
+  if (raw.pricingMode !== undefined) {
+    if (!VALID_RUG_PRICING_MODES.includes(raw.pricingMode as RugPricingMode)) return null;
+    item.pricingMode = raw.pricingMode as RugPricingMode;
+  }
+  if (raw.pricePerM2 !== undefined) {
+    if (!isFiniteNonNegative(raw.pricePerM2)) return null;
+    item.pricePerM2 = raw.pricePerM2;
+  }
+  if (raw.piecePrice !== undefined) {
+    if (!isFiniteNonNegative(raw.piecePrice)) return null;
+    item.piecePrice = raw.piecePrice;
+  }
+  if (raw.finishingType !== undefined) {
+    if (!VALID_RUG_FINISHINGS.includes(raw.finishingType as RugFinishingType)) return null;
+    item.finishingType = raw.finishingType as RugFinishingType;
+  }
+  if (raw.designGroup !== undefined) {
+    if (raw.designGroup !== 'A' && raw.designGroup !== 'B') return null;
+    item.designGroup = raw.designGroup;
+  }
+
+  return item;
+}
+
+function validateAreaRugExclusionZone(raw: unknown): AreaRugExclusionZone | null {
+  if (!isObject(raw)) return null;
+  if (!isSafeString(raw.id, 120) || !raw.id) return null;
+  if (!isSafeString(raw.label, 200)) return null;
+  if (!isFiniteNumber(raw.xNorm) || !isFiniteNumber(raw.yNorm)) return null;
+  if (!isFinitePositive(raw.widthM) || !isFinitePositive(raw.lengthM)) return null;
+  return {
+    id: raw.id,
+    label: raw.label,
+    xNorm: raw.xNorm,
+    yNorm: raw.yNorm,
+    widthM: raw.widthM,
+    lengthM: raw.lengthM,
+  };
+}
+
+function validateAreaRugHallConfig(raw: unknown): AreaRugHallConfig | null {
+  if (!isObject(raw)) return null;
+  if (!VALID_HALL_PATTERNS.includes(raw.pattern as HallLayoutPattern)) return null;
+  if (!isFinitePositive(raw.rugLengthM) || !isFinitePositive(raw.rugWidthM)) return null;
+  if (!VALID_RUG_SHAPES.includes(raw.rugShape as AreaRugShape)) return null;
+  if (raw.orientationDeg !== 0 && raw.orientationDeg !== 90) return null;
+  if (
+    !isFiniteNonNegative(raw.gapX_M) ||
+    !isFiniteNonNegative(raw.gapY_M) ||
+    !isFiniteNonNegative(raw.marginFrontM) ||
+    !isFiniteNonNegative(raw.marginBackM) ||
+    !isFiniteNonNegative(raw.marginLeftM) ||
+    !isFiniteNonNegative(raw.marginRightM) ||
+    !isFiniteNonNegative(raw.centerAisleWidthM) ||
+    !isFiniteNonNegative(raw.crossAisleWidthM) ||
+    !isFiniteNonNegative(raw.sideAisleWidthM)
+  ) {
+    return null;
+  }
+  if (!Array.isArray(raw.exclusionZones) || raw.exclusionZones.length > 100) return null;
+  const exclusionZones: AreaRugExclusionZone[] = [];
+  for (const z of raw.exclusionZones) {
+    const validZone = validateAreaRugExclusionZone(z);
+    if (!validZone) return null;
+    exclusionZones.push(validZone);
+  }
+
+  const hall: AreaRugHallConfig = {
+    pattern: raw.pattern as HallLayoutPattern,
+    rugLengthM: raw.rugLengthM,
+    rugWidthM: raw.rugWidthM,
+    rugShape: raw.rugShape as AreaRugShape,
+    orientationDeg: raw.orientationDeg,
+    gapX_M: raw.gapX_M,
+    gapY_M: raw.gapY_M,
+    marginFrontM: raw.marginFrontM,
+    marginBackM: raw.marginBackM,
+    marginLeftM: raw.marginLeftM,
+    marginRightM: raw.marginRightM,
+    centerAisleWidthM: raw.centerAisleWidthM,
+    crossAisleWidthM: raw.crossAisleWidthM,
+    sideAisleWidthM: raw.sideAisleWidthM,
+    exclusionZones,
+  };
+
+  if (raw.altCatalogItemId !== undefined) {
+    if (raw.altCatalogItemId !== null && (!isSafeString(raw.altCatalogItemId, 120) || !raw.altCatalogItemId)) {
+      return null;
+    }
+    hall.altCatalogItemId = raw.altCatalogItemId;
+  }
+  if (raw.altTextureUrl !== undefined) {
+    if (!isAllowedImageSource(raw.altTextureUrl, { allowEmpty: true })) return null;
+    hall.altTextureUrl = raw.altTextureUrl;
+  }
+  if (raw.altName !== undefined) {
+    if (!isSafeString(raw.altName, 200)) return null;
+    hall.altName = raw.altName;
+  }
+
+  return hall;
+}
+
+export function validateAreaRugLayoutState(raw: unknown): AreaRugLayoutState | null {
+  if (!isObject(raw)) return null;
+  if (!VALID_AREA_RUG_LAYOUT_MODES.includes(raw.mode as AreaRugLayoutMode)) return null;
+  if (raw.legacyRepeatMode !== undefined && typeof raw.legacyRepeatMode !== 'boolean') return null;
+  const selectedRugId =
+    raw.selectedRugId === null
+      ? null
+      : isSafeString(raw.selectedRugId, 120) && raw.selectedRugId
+        ? raw.selectedRugId
+        : undefined;
+  if (selectedRugId === undefined) return null;
+  if (raw.viewMode !== 'realistic' && raw.viewMode !== 'blueprint_2d' && raw.viewMode !== 'side_by_side') {
+    return null;
+  }
+  if (typeof raw.showBlueprintGrid !== 'boolean' || typeof raw.showBlueprintDimensions !== 'boolean') {
+    return null;
+  }
+  if (!Array.isArray(raw.rugs) || raw.rugs.length > 500) return null;
+  const rugs: StudioAreaRugItem[] = [];
+  for (const r of raw.rugs) {
+    const valid = validateStudioAreaRugItem(r);
+    if (!valid) return null;
+    rugs.push(valid);
+  }
+  const hallConfig = validateAreaRugHallConfig(raw.hallConfig);
+  if (!hallConfig) return null;
+
+  return {
+    mode: raw.mode as AreaRugLayoutMode,
+    ...(raw.legacyRepeatMode !== undefined ? { legacyRepeatMode: raw.legacyRepeatMode } : {}),
+    selectedRugId,
+    viewMode: raw.viewMode,
+    showBlueprintGrid: raw.showBlueprintGrid,
+    showBlueprintDimensions: raw.showBlueprintDimensions,
+    rugs,
+    hallConfig,
+  };
 }
 
 function validateStudioPropObj(raw: unknown): StudioProp | null {
@@ -290,6 +573,13 @@ export function validateStudioState(raw: unknown): StudioState | null {
 
   if (!isSafeString(raw.updatedAt, 60) || !raw.updatedAt) return null;
 
+  let areaRugLayout: AreaRugLayoutState | undefined;
+  if (raw.areaRugLayout !== undefined) {
+    const validAreaRug = validateAreaRugLayoutState(raw.areaRugLayout);
+    if (!validAreaRug) return null;
+    areaRugLayout = validAreaRug;
+  }
+
   const normalized: StudioState = {
     sceneId: raw.sceneId,
     roomShape,
@@ -305,6 +595,7 @@ export function validateStudioState(raw: unknown): StudioState | null {
     splitRatio: raw.splitRatio,
     layerA,
     layerB,
+    ...(areaRugLayout ? { areaRugLayout } : {}),
     props,
     selectedPropId,
     updatedAt: raw.updatedAt,
@@ -447,6 +738,39 @@ export function validateRoomObj(raw: unknown): RoomInput | null {
     if (typeof raw.allowSeams !== 'boolean') return null;
     room.allowSeams = raw.allowSeams;
   }
+  if (raw.pricingMode !== undefined) {
+    if (!VALID_RUG_PRICING_MODES.includes(raw.pricingMode as RugPricingMode)) return null;
+    room.pricingMode = raw.pricingMode as RugPricingMode;
+  }
+  if (raw.piecePrice !== undefined) {
+    if (!isFiniteNonNegative(raw.piecePrice)) return null;
+    room.piecePrice = raw.piecePrice;
+  }
+  if (raw.referenceRoomLengthM !== undefined) {
+    if (!isFinitePositive(raw.referenceRoomLengthM)) return null;
+    room.referenceRoomLengthM = raw.referenceRoomLengthM;
+  }
+  if (raw.referenceRoomWidthM !== undefined) {
+    if (!isFinitePositive(raw.referenceRoomWidthM)) return null;
+    room.referenceRoomWidthM = raw.referenceRoomWidthM;
+  }
+  if (raw.referenceRoomAreaM2 !== undefined) {
+    if (!isFinitePositive(raw.referenceRoomAreaM2)) return null;
+    room.referenceRoomAreaM2 = raw.referenceRoomAreaM2;
+  }
+  if (raw.coveredUnionAreaM2 !== undefined) {
+    if (!isFiniteNonNegative(raw.coveredUnionAreaM2)) return null;
+    room.coveredUnionAreaM2 = raw.coveredUnionAreaM2;
+  }
+  if (raw.sourceRugIds !== undefined) {
+    if (!Array.isArray(raw.sourceRugIds) || raw.sourceRugIds.length > 500) return null;
+    const ids: string[] = [];
+    for (const sid of raw.sourceRugIds) {
+      if (!isSafeString(sid, 120) || !sid) return null;
+      ids.push(sid);
+    }
+    room.sourceRugIds = ids;
+  }
 
   return room;
 }
@@ -556,6 +880,26 @@ export function validateCatalogObj(raw: unknown): CatalogItem | null {
   if (raw.defaultFinishingRatePerM !== undefined) {
     if (!isFiniteNonNegative(raw.defaultFinishingRatePerM)) return null;
     item.defaultFinishingRatePerM = raw.defaultFinishingRatePerM;
+  }
+  if (raw.pricingMode !== undefined) {
+    if (!VALID_RUG_PRICING_MODES.includes(raw.pricingMode as RugPricingMode)) return null;
+    item.pricingMode = raw.pricingMode as RugPricingMode;
+  }
+  if (raw.piecePrice !== undefined) {
+    if (!isFiniteNonNegative(raw.piecePrice)) return null;
+    item.piecePrice = raw.piecePrice;
+  }
+  if (raw.defaultRugLengthM !== undefined) {
+    if (!isFinitePositive(raw.defaultRugLengthM)) return null;
+    item.defaultRugLengthM = raw.defaultRugLengthM;
+  }
+  if (raw.defaultRugWidthM !== undefined) {
+    if (!isFinitePositive(raw.defaultRugWidthM)) return null;
+    item.defaultRugWidthM = raw.defaultRugWidthM;
+  }
+  if (raw.defaultRugShape !== undefined) {
+    if (!VALID_RUG_SHAPES.includes(raw.defaultRugShape as AreaRugShape)) return null;
+    item.defaultRugShape = raw.defaultRugShape as AreaRugShape;
   }
   return item;
 }

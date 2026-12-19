@@ -22,6 +22,9 @@ import {
   SEED_SCENES,
 } from '../data/seed';
 import { createInitialRollGalleryState } from '../engines/gallery/rollGalleryMath';
+import { cleanGeom } from '../engines/cutting/cuttingEngine';
+import { computeCoverageUnionStats } from '../engines/areaRug/rugGeometry';
+import { resolveEffectiveAreaRugLayout } from '../engines/areaRug/rugPlacement';
 import {
   idbGet,
   idbSet,
@@ -420,48 +423,139 @@ export function useFloorPulseStore() {
             ? matchedCat.pileDirection === 'free'
             : Boolean(baseCfg?.allowAutoRotate);
 
-      const newRoom: RoomInput = {
-        id: uid('room'),
-        name: roomName.trim() || (studio.roomShape === 'lshape' ? 'غرفة حرف L من الاستوديو' : 'غرفة من الاستوديو'),
-        shape: studio.roomShape,
-        lengthM: studio.roomLengthM,
-        widthM: studio.roomWidthM,
-        cutLengthM: studio.roomShape === 'lshape' ? studio.cutLengthM : 0,
-        cutWidthM: studio.roomShape === 'lshape' ? studio.cutWidthM : 0,
-        catalogItemId: activeLayer.catalogItemId,
-        materialName: activeLayer.name,
-        layingMode: activeLayer.layingMode,
-        flooringSystem: inferredSystem,
-        tilePattern: activeLayer.tilePattern,
-        rugShape: activeLayer.rugShape,
-        mosqueRowWidthM: activeLayer.mosqueRowWidthM,
-        pileDirectionOverride:
-          inferredSystem === 'mosque'
-            ? 'directional'
-            : matchedCat?.pileDirection,
-        rollWidthM: matchedCat?.rollWidthM ?? baseCfg?.rollWidthM ?? 4,
-        rollLengthM: matchedCat?.rollLengthM ?? baseCfg?.rollLengthM ?? 25,
-        patternRepeatM: matchedCat?.patternRepeatM ?? baseCfg?.patternRepeatM ?? 0,
-        cuttingAllowanceM: baseCfg?.cuttingAllowanceM ?? 0,
-        materialPricePerM2: matchedCat?.pricePerM2 ?? baseCfg?.materialPricePerM2 ?? 85,
-        allowAutoRotate: allowAutoRotateRoom,
-        allowSeams: baseCfg?.allowSeams ?? true,
-        sourceSceneId: studio.sceneId,
-        status: 'قيد الانتظار',
-      };
+      let roomsToSend: RoomInput[] = [];
+      let isAreaRugStudioTransfer = false;
 
-      if (activeProject) {
+      if (activeLayer.layingMode === 'center_rug' && !studio.areaRugLayout?.legacyRepeatMode) {
+        isAreaRugStudioTransfer = true;
+        const layout = resolveEffectiveAreaRugLayout(studio);
+        const visible = layout.rugs.filter((r) => r.visible !== false);
+        const activeRugs = layout.mode === 'single' ? visible.slice(0, 1) : visible;
+        const stats = computeCoverageUnionStats(activeRugs, {
+          roomShape: studio.roomShape,
+          roomLengthM: studio.roomLengthM,
+          roomWidthM: studio.roomWidthM,
+          cutLengthM: studio.cutLengthM,
+          cutWidthM: studio.cutWidthM,
+        });
+
+        const groups = new Map<string, typeof activeRugs>();
+        for (const rug of activeRugs) {
+          const rugCat = catalog.find((c) => c.id === (rug.catalogItemId ?? activeLayer.catalogItemId));
+          const effW = cleanGeom(rug.shape === 'round' || rug.shape === 'square' ? rug.lengthM : rug.widthM);
+          const effL = cleanGeom(rug.lengthM);
+          const pMode = rug.pricingMode ?? rugCat?.pricingMode ?? 'per_m2';
+          const priceVal =
+            pMode === 'per_piece'
+              ? (rug.piecePrice ?? rugCat?.piecePrice ?? 0)
+              : (rug.pricePerM2 ?? rugCat?.pricePerM2 ?? baseCfg?.materialPricePerM2 ?? 85);
+          const finType = rug.finishingType ?? baseCfg?.rugFinishingType ?? 'overlock';
+          const baseDesignName = rug.name.replace(/\s+#\d+$/, '').trim();
+          const key = [
+            rug.catalogItemId ?? '',
+            baseDesignName,
+            rug.textureUrl,
+            rug.shape,
+            effW.toFixed(3),
+            effL.toFixed(3),
+            pMode,
+            priceVal.toFixed(2),
+            finType,
+          ].join('::');
+          const arr = groups.get(key) ?? [];
+          arr.push(rug);
+          groups.set(key, arr);
+        }
+
+        const baseTitle = roomName.trim() || studio.customSceneName || 'سجاد قطع من الاستوديو';
+        let gIdx = 0;
+        for (const [, grp] of groups) {
+          const rep = grp[0];
+          const repBaseName = rep.name.replace(/\s+#\d+$/, '').trim();
+          const rugCat = catalog.find((c) => c.id === (rep.catalogItemId ?? activeLayer.catalogItemId));
+          const effW = cleanGeom(rep.shape === 'round' || rep.shape === 'square' ? rep.lengthM : rep.widthM);
+          const effL = cleanGeom(rep.lengthM);
+          const totalQty = grp.reduce((s, item) => s + Math.max(1, Math.round(item.quantity || 1)), 0);
+          const pMode = rep.pricingMode ?? rugCat?.pricingMode ?? 'per_m2';
+          roomsToSend.push({
+            id: uid('room'),
+            name: groups.size === 1 ? baseTitle : `${baseTitle} — ${repBaseName}`,
+            shape: 'rect',
+            lengthM: effL,
+            widthM: effW,
+            cutLengthM: 0,
+            cutWidthM: 0,
+            catalogItemId: rep.catalogItemId ?? matchedCat?.id ?? null,
+            materialName: repBaseName || activeLayer.name,
+            layingMode: 'center_rug',
+            flooringSystem: 'area_rug',
+            rugShape: rep.shape,
+            quantity: totalQty,
+            pricingMode: pMode,
+            piecePrice: pMode === 'per_piece' ? (rep.piecePrice ?? rugCat?.piecePrice ?? 0) : undefined,
+            materialPricePerM2: rep.pricePerM2 ?? rugCat?.pricePerM2 ?? baseCfg?.materialPricePerM2 ?? 85,
+            referenceRoomLengthM: studio.roomLengthM,
+            referenceRoomWidthM: studio.roomWidthM,
+            referenceRoomAreaM2: stats.roomNetAreaM2,
+            coveredUnionAreaM2: gIdx === 0 ? stats.coveredUnionAreaM2 : 0,
+            sourceRugIds: grp.map((r) => r.id),
+            sourceSceneId: studio.sceneId,
+            status: 'قيد الانتظار',
+          });
+          gIdx++;
+        }
+      }
+
+      if (roomsToSend.length === 0) {
+        const newRoom: RoomInput = {
+          id: uid('room'),
+          name: roomName.trim() || (studio.roomShape === 'lshape' ? 'غرفة حرف L من الاستوديو' : 'غرفة من الاستوديو'),
+          shape: studio.roomShape,
+          lengthM: studio.roomLengthM,
+          widthM: studio.roomWidthM,
+          cutLengthM: studio.roomShape === 'lshape' ? studio.cutLengthM : 0,
+          cutWidthM: studio.roomShape === 'lshape' ? studio.cutWidthM : 0,
+          catalogItemId: activeLayer.catalogItemId,
+          materialName: activeLayer.name,
+          layingMode: activeLayer.layingMode,
+          flooringSystem: inferredSystem,
+          tilePattern: activeLayer.tilePattern,
+          rugShape: activeLayer.rugShape,
+          mosqueRowWidthM: activeLayer.mosqueRowWidthM,
+          pileDirectionOverride:
+            inferredSystem === 'mosque'
+              ? 'directional'
+              : matchedCat?.pileDirection,
+          rollWidthM: matchedCat?.rollWidthM ?? baseCfg?.rollWidthM ?? 4,
+          rollLengthM: matchedCat?.rollLengthM ?? baseCfg?.rollLengthM ?? 25,
+          patternRepeatM: matchedCat?.patternRepeatM ?? baseCfg?.patternRepeatM ?? 0,
+          cuttingAllowanceM: baseCfg?.cuttingAllowanceM ?? 0,
+          materialPricePerM2: matchedCat?.pricePerM2 ?? baseCfg?.materialPricePerM2 ?? 85,
+          allowAutoRotate: allowAutoRotateRoom,
+          allowSeams: baseCfg?.allowSeams ?? true,
+          sourceSceneId: studio.sceneId,
+          status: 'قيد الانتظار',
+        };
+        roomsToSend = [newRoom];
+      }
+
+      const targetSystem = isAreaRugStudioTransfer ? 'area_rug' : inferredSystem;
+      const shouldCreateDedicatedProject =
+        !activeProject ||
+        (activeProject.rooms.length > 0 &&
+          (activeProject.config.flooringSystem ?? 'roll') !== targetSystem);
+
+      if (activeProject && !shouldCreateDedicatedProject) {
         const isFirstRoom = activeProject.rooms.length === 0;
         const nextProj: ProjectRecord = {
           ...activeProject,
-          rooms: [...activeProject.rooms, newRoom],
+          rooms: [...activeProject.rooms, ...roomsToSend],
           linkedStudioSceneId: studio.sceneId,
           previewImageUrl: previewDataUrl ?? activeProject.previewImageUrl,
-          // Keep existing rooms' project config intact when adding subsequent rooms; bind room material specs per room.
           config: isFirstRoom && matchedCat
             ? {
                 ...activeProject.config,
-                flooringSystem: inferredSystem,
+                flooringSystem: targetSystem,
                 rollWidthM: matchedCat.rollWidthM,
                 rollLengthM: matchedCat.rollLengthM,
                 materialPricePerM2: matchedCat.pricePerM2,
@@ -477,7 +571,7 @@ export function useFloorPulseStore() {
               }
             : {
                 ...activeProject.config,
-                ...(isFirstRoom ? { flooringSystem: inferredSystem } : {}),
+                ...(isFirstRoom ? { flooringSystem: targetSystem } : {}),
                 ...(isFirstRoom && activeLayer.mosqueRowWidthM ? { mosqueRowWidthM: activeLayer.mosqueRowWidthM } : {}),
                 ...(isFirstRoom && activeLayer.qiblaAngleDeg !== undefined ? { qiblaAngleDeg: activeLayer.qiblaAngleDeg } : {}),
               },
@@ -487,40 +581,57 @@ export function useFloorPulseStore() {
           projects.map((p) => (p.id === activeProject.id ? nextProj : p)),
         );
         if (ok) {
-          pushToast('success', `تم نقل "${newRoom.name}" (${newRoom.shape === 'lshape' ? 'حرف L' : 'مستطيلة'}) بكامل بياناتها للحاسبة.`);
+          const msg = isAreaRugStudioTransfer
+            ? `تم نقل ${roomsToSend.reduce((s, r) => s + (r.quantity ?? 1), 0)} قطعة سجاد بأبعادها الفعلية للحاسبة.`
+            : `تم نقل "${roomsToSend[0].name}" (${roomsToSend[0].shape === 'lshape' ? 'حرف L' : 'مستطيلة'}) بكامل بياناتها للحاسبة.`;
+          pushToast('success', msg);
           setActivePage('calculator');
         }
       } else {
         const created: ProjectRecord = {
           id: uid('proj'),
-          name: 'مشروع جديد من الاستوديو',
+          name: isAreaRugStudioTransfer
+            ? `مشروع سجاد قطع — ${roomName.trim() || studio.customSceneName || 'الاستوديو'}`
+            : 'مشروع جديد من الاستوديو',
           clientName: '',
           clientPhone: '',
           status: 'مسودة',
           notes: '',
           config: {
+            flooringSystem: targetSystem,
             rollWidthM: matchedCat?.rollWidthM ?? 4,
             rollLengthM: matchedCat?.rollLengthM ?? 25,
-            allowAutoRotate: false,
+            allowAutoRotate: allowAutoRotateRoom,
             patternRepeatM: matchedCat?.patternRepeatM ?? 0,
             cuttingAllowanceM: 0,
-            materialPricePerM2: matchedCat?.pricePerM2 ?? 85,
-            underlayPricePerM2: 15,
-            installPricePerM2: 12,
+            materialPricePerM2: matchedCat?.pricePerM2 ?? roomsToSend[0]?.materialPricePerM2 ?? 85,
+            underlayPricePerM2: isAreaRugStudioTransfer ? 0 : 15,
+            installPricePerM2: isAreaRugStudioTransfer ? 0 : 12,
             transportCost: 250,
             discountAmount: 0,
             vatRatePct: 15,
+            ...(isAreaRugStudioTransfer ? { rugFinishingType: 'overlock', rugFinishingRatePerM: matchedCat?.defaultFinishingRatePerM ?? 18 } : {}),
+            ...(matchedCat?.tileWidthCm ? { tileWidthCm: matchedCat.tileWidthCm } : {}),
+            ...(matchedCat?.tileLengthCm ? { tileLengthCm: matchedCat.tileLengthCm } : {}),
+            ...(matchedCat?.boxCoverageM2 ? { boxCoverageM2: matchedCat.boxCoverageM2 } : {}),
+            ...(matchedCat?.piecesPerBox ? { piecesPerBox: matchedCat.piecesPerBox } : {}),
+            ...(activeLayer.tilePattern ? { tilePattern: activeLayer.tilePattern } : {}),
+            ...(activeLayer.mosqueRowWidthM ? { mosqueRowWidthM: activeLayer.mosqueRowWidthM } : {}),
+            ...(activeLayer.qiblaAngleDeg !== undefined ? { qiblaAngleDeg: activeLayer.qiblaAngleDeg } : {}),
           },
-          rooms: [newRoom],
+          rooms: roomsToSend,
           pieceStatuses: {},
           previewImageUrl: previewDataUrl ?? null,
           linkedStudioSceneId: studio.sceneId,
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
         };
-        const ok = await persistProjects([created], created.id);
+        const ok = await persistProjects([created, ...projects], created.id);
         if (ok) {
-          pushToast('success', `تم إنشاء مشروع جديد ونقل "${newRoom.name}" إلى الحاسبة.`);
+          const msg = isAreaRugStudioTransfer
+            ? `تم إنشاء مشروع سجاد قطع جديد ونقل ${roomsToSend.reduce((s, r) => s + (r.quantity ?? 1), 0)} قطعة للحاسبة.`
+            : `تم إنشاء مشروع جديد ونقل "${roomsToSend[0].name}" إلى الحاسبة.`;
+          pushToast('success', msg);
           setActivePage('calculator');
         }
       }

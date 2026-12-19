@@ -1,4 +1,4 @@
-import { ChangeEvent, useState } from 'react';
+import { ChangeEvent, useMemo, useState } from 'react';
 import {
   Upload,
   RotateCcw,
@@ -12,20 +12,51 @@ import {
   Unlock,
   Send,
   Grid3X3,
+  Crop,
+  Move,
+  Eye,
+  EyeOff,
+  AlertTriangle,
+  Compass,
+  Map as MapIcon,
 } from 'lucide-react';
 import {
+  AreaRugHallConfig,
+  AreaRugLayoutState,
+  AreaRugShape,
   BlendModeOption,
   CatalogItem,
   FurnitureAsset,
+  HallLayoutPattern,
   LayingMode,
   MaterialLayerConfig,
   RoomScene,
+  StudioAreaRugItem,
   StudioState,
 } from '../../types';
 import { AccordionGroup } from './AccordionGroup';
 import { EnglishNumberInput } from '../common/EnglishInputs';
-import { formatArea, formatNum } from '../../utils/format';
-import { roomNetArea } from '../../engines/cutting/cuttingEngine';
+import { formatArea, formatIntEn, formatNum, uid } from '../../utils/format';
+import { cleanGeom, roomNetArea } from '../../engines/cutting/cuttingEngine';
+import {
+  checkRugInsideFloorAndClear,
+  computeCoverageUnionStats,
+  computeRugSingleAreaM2,
+} from '../../engines/areaRug/rugGeometry';
+import {
+  alignRugInRoom,
+  centerRugInRoom,
+  createDefaultAreaRugItem,
+  distributeRugsEvenly,
+  duplicateRugItem,
+  resetRugTransform,
+  RUG_ROTATION_PRESETS,
+  STANDARD_RUG_PRESETS,
+} from '../../engines/areaRug/rugPlacement';
+import {
+  compareHallOrientations,
+  generateHallRugLayout,
+} from '../../engines/areaRug/rugLayoutEngine';
 
 interface StudioControlsProps {
   studio: StudioState;
@@ -33,6 +64,14 @@ interface StudioControlsProps {
   catalog: CatalogItem[];
   furnitureAssets: FurnitureAsset[];
   activeLayer: MaterialLayerConfig;
+  areaRugLayout: AreaRugLayoutState;
+  onUpdateAreaRugLayout: (
+    updater: (prev: AreaRugLayoutState) => AreaRugLayoutState,
+    recordHistory?: boolean,
+  ) => void;
+  onOpenRectifyModal: (rugId: string) => void;
+  onActivateRugTool: () => void;
+  onUploadRugAltTexture: (e: ChangeEvent<HTMLInputElement>) => void;
   onSelectScene: (scene: RoomScene) => void;
   onUploadRoomImage: (e: ChangeEvent<HTMLInputElement>) => void;
   onUploadMaskImage: (e: ChangeEvent<HTMLInputElement>) => void;
@@ -83,6 +122,11 @@ export function StudioControls({
   catalog,
   furnitureAssets,
   activeLayer,
+  areaRugLayout,
+  onUpdateAreaRugLayout,
+  onOpenRectifyModal,
+  onActivateRugTool,
+  onUploadRugAltTexture,
   onSelectScene,
   onUploadRoomImage,
   onUploadMaskImage,
@@ -135,6 +179,78 @@ export function StudioControls({
     cutLengthM: studio.cutLengthM,
     cutWidthM: studio.cutWidthM,
   });
+
+  const isNonLegacyAreaRug =
+    activeLayer.layingMode === 'center_rug' && !areaRugLayout.legacyRepeatMode;
+
+  const roomSpec = useMemo(
+    () => ({
+      roomShape: studio.roomShape,
+      roomLengthM: studio.roomLengthM,
+      roomWidthM: studio.roomWidthM,
+      cutLengthM: studio.cutLengthM,
+      cutWidthM: studio.cutWidthM,
+    }),
+    [studio.roomShape, studio.roomLengthM, studio.roomWidthM, studio.cutLengthM, studio.cutWidthM],
+  );
+
+  const visibleAreaRugs = useMemo(
+    () => areaRugLayout.rugs.filter((r) => r.visible !== false),
+    [areaRugLayout.rugs],
+  );
+  const effectivePlacedRugs =
+    areaRugLayout.mode === 'single' ? visibleAreaRugs.slice(0, 1) : visibleAreaRugs;
+  const rugStats = useMemo(
+    () => computeCoverageUnionStats(effectivePlacedRugs, roomSpec),
+    [effectivePlacedRugs, roomSpec],
+  );
+  const selectedRug =
+    areaRugLayout.rugs.find((r) => r.id === areaRugLayout.selectedRugId) ??
+    areaRugLayout.rugs[0] ??
+    null;
+
+  const hallComparison = useMemo(() => {
+    if (!isNonLegacyAreaRug || areaRugLayout.mode !== 'hall') return null;
+    return compareHallOrientations(areaRugLayout.hallConfig, roomSpec, activeLayer);
+  }, [isNonLegacyAreaRug, areaRugLayout.mode, areaRugLayout.hallConfig, roomSpec, activeLayer]);
+
+  const hallPreviewResult = useMemo(() => {
+    if (!isNonLegacyAreaRug || areaRugLayout.mode !== 'hall') return null;
+    return generateHallRugLayout(areaRugLayout.hallConfig, roomSpec, activeLayer, areaRugLayout.rugs);
+  }, [isNonLegacyAreaRug, areaRugLayout.mode, areaRugLayout.hallConfig, roomSpec, activeLayer, areaRugLayout.rugs]);
+
+  const updateSelectedRug = (
+    updater: (rug: StudioAreaRugItem) => StudioAreaRugItem,
+    recordHistory = false,
+  ) => {
+    if (!selectedRug) return;
+    onUpdateAreaRugLayout(
+      (prev) => ({
+        ...prev,
+        rugs: prev.rugs.map((r) => (r.id === selectedRug.id ? updater(r) : r)),
+      }),
+      recordHistory,
+    );
+  };
+
+  const applyHallConfigUpdate = (
+    patch: Partial<AreaRugHallConfig>,
+    recordHistory = false,
+  ) => {
+    onUpdateAreaRugLayout((prev) => {
+      const nextCfg = { ...prev.hallConfig, ...patch };
+      if (nextCfg.pattern === 'custom') {
+        return { ...prev, hallConfig: nextCfg };
+      }
+      const res = generateHallRugLayout(nextCfg, roomSpec, activeLayer, prev.rugs);
+      return {
+        ...prev,
+        hallConfig: nextCfg,
+        rugs: res.rugs,
+        selectedRugId: res.rugs[0]?.id ?? null,
+      };
+    }, recordHistory);
+  };
 
   const furnCategories = ['الكل', 'كنب', 'كراسي', 'طاولات', 'أسرة', 'نباتات', 'إضاءة', 'خزائن', 'ديكور'];
   const visibleFurniture =
@@ -317,8 +433,18 @@ export function StudioControls({
           ))}
         </div>
 
-        {activeLayer.layingMode === 'center_rug' && (
+        {activeLayer.layingMode === 'center_rug' && areaRugLayout.legacyRepeatMode && (
           <div className="space-y-2 rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] p-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] font-bold text-[var(--fp-muted)]">النمط المكرر القديم (Legacy)</span>
+              <button
+                type="button"
+                onClick={() => onUpdateAreaRugLayout((prev) => ({ ...prev, legacyRepeatMode: false }), true)}
+                className="rounded border border-[var(--fp-gold)]/60 bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-[var(--fp-gold)]"
+              >
+                التفعيل للنظام الهندسي الجديد
+              </button>
+            </div>
             <div className="grid grid-cols-3 gap-1">
               {([
                 ['rect', 'مستطيلة'],
@@ -379,6 +505,1037 @@ export function StudioControls({
                 className="w-full accent-[#F5C451]"
               />
             </label>
+          </div>
+        )}
+
+        {isNonLegacyAreaRug && (
+          <div className="space-y-2.5 rounded-xl border border-[var(--fp-gold)]/35 bg-[var(--fp-panel)] p-2.5" data-testid="area-rug-fp12-panel">
+            {/* Top Mode Switcher: Single / Multi / Hall */}
+            <div className="grid grid-cols-3 gap-1">
+              {([
+                ['single', 'قطعة واحدة'],
+                ['multi', 'عدة قطع'],
+                ['hall', 'فرش قاعات'],
+              ] as const).map(([modeId, label]) => (
+                <button
+                  key={modeId}
+                  type="button"
+                  data-testid={`rug-mode-${modeId}`}
+                  onClick={() => {
+                    onUpdateAreaRugLayout((prev) => {
+                      if (modeId === 'hall') {
+                        const res = generateHallRugLayout(prev.hallConfig, roomSpec, activeLayer, prev.rugs);
+                        return {
+                          ...prev,
+                          mode: 'hall',
+                          rugs: prev.hallConfig.pattern === 'custom' && prev.rugs.length > 0 ? prev.rugs : res.rugs,
+                          selectedRugId: res.rugs[0]?.id ?? prev.rugs[0]?.id ?? null,
+                        };
+                      }
+                      const ensuredRugs =
+                        prev.rugs.length > 0 ? prev.rugs : [createDefaultAreaRugItem(activeLayer)];
+                      return {
+                        ...prev,
+                        mode: modeId,
+                        rugs: ensuredRugs,
+                        selectedRugId: prev.selectedRugId ?? ensuredRugs[0].id,
+                      };
+                    }, true);
+                    onActivateRugTool();
+                  }}
+                  className={`rounded-lg border py-1.5 text-[11px] font-bold transition-colors ${
+                    areaRugLayout.mode === modeId
+                      ? 'border-[var(--fp-gold)] bg-amber-500/20 text-[var(--fp-gold)]'
+                      : 'border-[var(--fp-border)] text-[var(--fp-muted)] hover:text-[var(--fp-text)]'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {/* Stage & Tool Quick Actions */}
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                data-testid="activate-rug-tool-btn"
+                onClick={onActivateRugTool}
+                className="flex items-center justify-center gap-1 rounded-lg border border-[var(--fp-cyan)]/55 bg-sky-500/10 py-1.5 text-[10px] font-bold text-[var(--fp-cyan)] hover:bg-sky-500/20"
+              >
+                <Move className="h-3 w-3" />
+                <span>تحريك/تدوير بالماوس</span>
+              </button>
+              <button
+                type="button"
+                data-testid="rug-rectify-btn"
+                disabled={!selectedRug?.textureUrl}
+                onClick={() => selectedRug && onOpenRectifyModal(selectedRug.id)}
+                className="flex items-center justify-center gap-1 rounded-lg border border-[var(--fp-gold)]/55 bg-amber-500/10 py-1.5 text-[10px] font-bold text-[var(--fp-gold)] hover:bg-amber-500/20 disabled:opacity-40"
+              >
+                <Crop className="h-3 w-3" />
+                <span>تسوية وقص المنظور</span>
+              </button>
+            </div>
+
+            {/* Realistic vs 2D Scale Blueprint View Switcher */}
+            <div className="grid grid-cols-3 gap-1">
+              {([
+                ['realistic', 'معاينة واقعية'],
+                ['blueprint_2d', 'مخطط 2D'],
+                ['side_by_side', 'عرض مزدوج'],
+              ] as const).map(([vm, label]) => (
+                <button
+                  key={vm}
+                  type="button"
+                  data-testid={`rug-view-${vm}`}
+                  onClick={() => onUpdateAreaRugLayout((prev) => ({ ...prev, viewMode: vm }), false)}
+                  className={`flex items-center justify-center gap-1 rounded border py-1 text-[10px] font-semibold ${
+                    areaRugLayout.viewMode === vm
+                      ? 'border-[var(--fp-cyan)] bg-sky-500/15 text-[var(--fp-cyan)]'
+                      : 'border-[var(--fp-border)] text-[var(--fp-muted)]'
+                  }`}
+                >
+                  {vm !== 'realistic' && <MapIcon className="h-2.5 w-2.5" />}
+                  <span>{label}</span>
+                </button>
+              ))}
+            </div>
+
+            {/* MULTI-RUG LAYER MANAGER */}
+            {areaRugLayout.mode === 'multi' && (
+              <div className="space-y-2 rounded-lg border border-[var(--fp-border)] bg-[var(--fp-surface-alt)] p-2" data-testid="rug-multi-panel">
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-[11px] font-bold text-[var(--fp-cyan)]">
+                    القطع المضافة ({formatIntEn(areaRugLayout.rugs.length)})
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="add-rug-piece-btn"
+                    onClick={() => {
+                      onUpdateAreaRugLayout((prev) => {
+                        const base = selectedRug ?? createDefaultAreaRugItem(activeLayer);
+                        const copy = duplicateRugItem(base, prev.rugs);
+                        copy.name = `سجادة ${prev.rugs.length + 1}`;
+                        return { ...prev, rugs: [...prev.rugs, copy], selectedRugId: copy.id };
+                      }, true);
+                      onActivateRugTool();
+                    }}
+                    className="flex items-center gap-1 rounded bg-[#10B981] px-2 py-1 text-[10px] font-bold text-[#080F1D] hover:brightness-105"
+                  >
+                    <Plus className="h-3 w-3" /> إضافة سجادة
+                  </button>
+                </div>
+
+                <div className="space-y-1 max-h-36 overflow-y-auto fp-scroll">
+                  {[...areaRugLayout.rugs]
+                    .sort((a, b) => b.zIndex - a.zIndex)
+                    .map((r, i) => {
+                      const isSel = r.id === selectedRug?.id;
+                      const effW = r.shape === 'round' || r.shape === 'square' ? r.lengthM : r.widthM;
+                      return (
+                        <div
+                          key={r.id}
+                          className={`flex items-center justify-between gap-1 rounded-lg border px-2 py-1 text-[10px] ${
+                            isSel
+                              ? 'border-[var(--fp-gold)] bg-amber-500/15'
+                              : 'border-[var(--fp-border)] bg-[var(--fp-panel)]'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onUpdateAreaRugLayout((prev) => ({ ...prev, selectedRugId: r.id }), false)
+                            }
+                            className="flex-1 text-right truncate font-semibold"
+                          >
+                            <span className="font-num text-[var(--fp-gold)]">#{i + 1}</span> {r.name} ·{' '}
+                            <span className="font-num text-[var(--fp-muted)]">
+                              {effW.toFixed(2)}×{r.lengthM.toFixed(2)}m
+                            </span>
+                          </button>
+                          <div className="flex items-center gap-0.5 shrink-0">
+                            <button
+                              type="button"
+                              title="رفع طبقة"
+                              onClick={() =>
+                                onUpdateAreaRugLayout(
+                                  (prev) => ({
+                                    ...prev,
+                                    rugs: prev.rugs.map((x) =>
+                                      x.id === r.id ? { ...x, zIndex: x.zIndex + 1 } : x,
+                                    ),
+                                  }),
+                                  true,
+                                )
+                              }
+                              className="p-1 hover:text-[var(--fp-cyan)]"
+                            >
+                              <ArrowUp className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              title="تكرار"
+                              onClick={() =>
+                                onUpdateAreaRugLayout((prev) => {
+                                  const dup = duplicateRugItem(r, prev.rugs);
+                                  return { ...prev, rugs: [...prev.rugs, dup], selectedRugId: dup.id };
+                                }, true)
+                              }
+                              className="p-1 hover:text-[var(--fp-gold)]"
+                            >
+                              <Copy className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              title={r.visible ? 'إخفاء' : 'إظهار'}
+                              onClick={() =>
+                                onUpdateAreaRugLayout(
+                                  (prev) => ({
+                                    ...prev,
+                                    rugs: prev.rugs.map((x) =>
+                                      x.id === r.id ? { ...x, visible: !x.visible } : x,
+                                    ),
+                                  }),
+                                  true,
+                                )
+                              }
+                              className="p-1 hover:text-white"
+                            >
+                              {r.visible ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3 text-slate-500" />}
+                            </button>
+                            <button
+                              type="button"
+                              title="حذف"
+                              disabled={areaRugLayout.rugs.length <= 1}
+                              onClick={() =>
+                                onUpdateAreaRugLayout((prev) => {
+                                  const filtered = prev.rugs.filter((x) => x.id !== r.id);
+                                  return {
+                                    ...prev,
+                                    rugs: filtered,
+                                    selectedRugId:
+                                      prev.selectedRugId === r.id ? (filtered[0]?.id ?? null) : prev.selectedRugId,
+                                  };
+                                }, true)
+                              }
+                              className="p-1 text-red-400 hover:text-red-300 disabled:opacity-30"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                </div>
+
+                {areaRugLayout.rugs.length >= 2 && (
+                  <div className="grid grid-cols-3 gap-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateAreaRugLayout(
+                          (prev) => ({ ...prev, rugs: prev.rugs.map((r) => centerRugInRoom(r)) }),
+                          true,
+                        )
+                      }
+                      className="rounded border border-[var(--fp-border)] py-1 text-[10px] hover:bg-slate-500/10"
+                    >
+                      توسيط الكل
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateAreaRugLayout(
+                          (prev) => ({ ...prev, rugs: distributeRugsEvenly(prev.rugs, 'horizontal') }),
+                          true,
+                        )
+                      }
+                      className="rounded border border-[var(--fp-border)] py-1 text-[10px] hover:bg-slate-500/10"
+                    >
+                      توزيع أفقي
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateAreaRugLayout(
+                          (prev) => ({ ...prev, rugs: distributeRugsEvenly(prev.rugs, 'vertical') }),
+                          true,
+                        )
+                      }
+                      className="rounded border border-[var(--fp-border)] py-1 text-[10px] hover:bg-slate-500/10"
+                    >
+                      توزيع عمودي
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* HALL AUTO-LAYOUT ENGINE PANEL */}
+            {areaRugLayout.mode === 'hall' && (
+              <div className="space-y-2 rounded-lg border border-[var(--fp-cyan)]/35 bg-[var(--fp-surface-alt)] p-2" data-testid="rug-hall-panel">
+                <div className="text-[11px] font-bold text-[var(--fp-cyan)]">
+                  محرك توزيع فرش القاعات والغرف الكبيرة
+                </div>
+
+                <label className="block space-y-0.5">
+                  <span className="text-[10px] text-[var(--fp-muted)]">نمط التوزيع الهندسي</span>
+                  <select
+                    data-testid="hall-pattern-select"
+                    value={areaRugLayout.hallConfig.pattern}
+                    onChange={(e) =>
+                      applyHallConfigUpdate({ pattern: e.target.value as HallLayoutPattern }, true)
+                    }
+                    className="w-full rounded border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2 py-1 text-[11px] font-semibold"
+                  >
+                    <option value="grid">شبكة منتظمة بفواصل (Grid)</option>
+                    <option value="full_coverage">تغطية متلاصقة بالقطع الكاملة (Full Coverage)</option>
+                    <option value="center_aisle">ممر وسطي + صفوف يمين ويسار</option>
+                    <option value="side_aisles">ممرات جانبية مع كتلة وسطية</option>
+                    <option value="alternating">تناوب تصميمين (A / B)</option>
+                    <option value="custom">توزيع يدوي مخصص</option>
+                  </select>
+                </label>
+
+                <div className="grid grid-cols-3 gap-1.5">
+                  <label className="space-y-0.5">
+                    <span className="text-[10px] text-[var(--fp-muted)]">عرض القطعة (m)</span>
+                    <EnglishNumberInput
+                      data-testid="hall-rug-width"
+                      value={areaRugLayout.hallConfig.rugWidthM}
+                      onValueChange={(raw) => {
+                        const v = Number(raw);
+                        if (raw !== '' && Number.isFinite(v) && v >= 0.3 && v <= 20) {
+                          applyHallConfigUpdate({ rugWidthM: v });
+                        }
+                      }}
+                      className="w-full rounded border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2 py-1 text-[11px] font-num"
+                    />
+                  </label>
+                  <label className="space-y-0.5">
+                    <span className="text-[10px] text-[var(--fp-muted)]">طول القطعة (m)</span>
+                    <EnglishNumberInput
+                      data-testid="hall-rug-length"
+                      value={areaRugLayout.hallConfig.rugLengthM}
+                      onValueChange={(raw) => {
+                        const v = Number(raw);
+                        if (raw !== '' && Number.isFinite(v) && v >= 0.3 && v <= 20) {
+                          applyHallConfigUpdate({ rugLengthM: v });
+                        }
+                      }}
+                      className="w-full rounded border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2 py-1 text-[11px] font-num"
+                    />
+                  </label>
+                  <div className="space-y-0.5">
+                    <span className="text-[10px] text-[var(--fp-muted)]">الاتجاه</span>
+                    <div className="grid grid-cols-2 gap-1">
+                      {([0, 90] as const).map((deg) => (
+                        <button
+                          key={deg}
+                          type="button"
+                          onClick={() => applyHallConfigUpdate({ orientationDeg: deg }, true)}
+                          className={`rounded border py-1 text-[10px] font-num font-bold ${
+                            areaRugLayout.hallConfig.orientationDeg === deg
+                              ? 'border-[var(--fp-gold)] bg-amber-500/20 text-[var(--fp-gold)]'
+                              : 'border-[var(--fp-border)]'
+                          }`}
+                        >
+                          {deg}°
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {areaRugLayout.hallConfig.pattern !== 'full_coverage' && (
+                  <>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <label className="space-y-0.5">
+                        <span className="text-[10px] text-[var(--fp-muted)]">فراغ أفقي Gap X (m)</span>
+                        <EnglishNumberInput
+                          data-testid="hall-gap-x"
+                          value={areaRugLayout.hallConfig.gapX_M}
+                          onValueChange={(raw) => {
+                            const v = Number(raw);
+                            if (raw !== '' && Number.isFinite(v) && v >= 0 && v <= 5) {
+                              applyHallConfigUpdate({ gapX_M: v });
+                            }
+                          }}
+                          className="w-full rounded border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2 py-1 text-[11px] font-num"
+                        />
+                      </label>
+                      <label className="space-y-0.5">
+                        <span className="text-[10px] text-[var(--fp-muted)]">فراغ عمودي Gap Y (m)</span>
+                        <EnglishNumberInput
+                          data-testid="hall-gap-y"
+                          value={areaRugLayout.hallConfig.gapY_M}
+                          onValueChange={(raw) => {
+                            const v = Number(raw);
+                            if (raw !== '' && Number.isFinite(v) && v >= 0 && v <= 5) {
+                              applyHallConfigUpdate({ gapY_M: v });
+                            }
+                          }}
+                          className="w-full rounded border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2 py-1 text-[11px] font-num"
+                        />
+                      </label>
+                    </div>
+
+                    <div className="grid grid-cols-4 gap-1">
+                      {(
+                        [
+                          ['marginLeftM', 'يسار'],
+                          ['marginRightM', 'يمين'],
+                          ['marginBackM', 'خلفي'],
+                          ['marginFrontM', 'أمامي'],
+                        ] as const
+                      ).map(([field, lbl]) => (
+                        <label key={field} className="space-y-0.5">
+                          <span className="text-[9px] text-[var(--fp-muted)]">هامش {lbl}</span>
+                          <EnglishNumberInput
+                            value={areaRugLayout.hallConfig[field]}
+                            onValueChange={(raw) => {
+                              const v = Number(raw);
+                              if (raw !== '' && Number.isFinite(v) && v >= 0 && v <= 5) {
+                                applyHallConfigUpdate({ [field]: v });
+                              }
+                            }}
+                            className="w-full rounded border border-[var(--fp-border)] bg-[var(--fp-panel)] px-1.5 py-1 text-[10px] font-num"
+                          />
+                        </label>
+                      ))}
+                    </div>
+                  </>
+                )}
+
+                {areaRugLayout.hallConfig.pattern === 'center_aisle' && (
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <label className="space-y-0.5">
+                      <span className="text-[10px] text-[var(--fp-muted)]">عرض الممر الوسطي (m)</span>
+                      <EnglishNumberInput
+                        value={areaRugLayout.hallConfig.centerAisleWidthM}
+                        onValueChange={(raw) => {
+                          const v = Number(raw);
+                          if (raw !== '' && Number.isFinite(v) && v >= 0 && v <= 10) {
+                            applyHallConfigUpdate({ centerAisleWidthM: v });
+                          }
+                        }}
+                        className="w-full rounded border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2 py-1 text-[11px] font-num"
+                      />
+                    </label>
+                    <label className="space-y-0.5">
+                      <span className="text-[10px] text-[var(--fp-muted)]">ممر عرضي متقاطع (m)</span>
+                      <EnglishNumberInput
+                        value={areaRugLayout.hallConfig.crossAisleWidthM}
+                        onValueChange={(raw) => {
+                          const v = Number(raw);
+                          if (raw !== '' && Number.isFinite(v) && v >= 0 && v <= 10) {
+                            applyHallConfigUpdate({ crossAisleWidthM: v });
+                          }
+                        }}
+                        className="w-full rounded border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2 py-1 text-[11px] font-num"
+                      />
+                    </label>
+                  </div>
+                )}
+
+                {areaRugLayout.hallConfig.pattern === 'side_aisles' && (
+                  <label className="block space-y-0.5">
+                    <span className="text-[10px] text-[var(--fp-muted)]">عرض الممر الجانبي يميناً ويساراً (m)</span>
+                    <EnglishNumberInput
+                      value={areaRugLayout.hallConfig.sideAisleWidthM}
+                      onValueChange={(raw) => {
+                        const v = Number(raw);
+                        if (raw !== '' && Number.isFinite(v) && v >= 0 && v <= 10) {
+                          applyHallConfigUpdate({ sideAisleWidthM: v });
+                        }
+                      }}
+                      className="w-full rounded border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2 py-1 text-[11px] font-num"
+                    />
+                  </label>
+                )}
+
+                {areaRugLayout.hallConfig.pattern === 'alternating' && (
+                  <div className="space-y-1.5 rounded border border-[var(--fp-border)] bg-[var(--fp-panel)] p-2">
+                    <span className="text-[10px] font-bold text-[var(--fp-gold)]">التصميم البديل (B) للتناوب</span>
+                    <select
+                      value={areaRugLayout.hallConfig.altCatalogItemId ?? ''}
+                      onChange={(e) => {
+                        const cat = catalog.find((c) => c.id === e.target.value);
+                        if (cat) {
+                          applyHallConfigUpdate(
+                            {
+                              altCatalogItemId: cat.id,
+                              altTextureUrl: cat.textureUrl || cat.imageUrl,
+                              altName: cat.name,
+                            },
+                            true,
+                          );
+                        }
+                      }}
+                      className="w-full rounded border border-[var(--fp-border)] bg-[var(--fp-surface-alt)] px-2 py-1 text-[10px]"
+                    >
+                      <option value="">اختر من الكتالوج للتناوب...</option>
+                      {catalog.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                    <label className="flex cursor-pointer items-center justify-center gap-1 rounded border border-dashed border-[var(--fp-border)] py-1 text-[10px] text-[var(--fp-cyan)] hover:bg-sky-500/10">
+                      <Upload className="h-3 w-3" />
+                      <span>أو رفع صورة للتصميم B</span>
+                      <input type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={onUploadRugAltTexture} />
+                    </label>
+                  </div>
+                )}
+
+                {/* Exclusion zones (columns / stage) */}
+                <div className="space-y-1.5 border-t border-[var(--fp-border)] pt-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-bold text-[var(--fp-muted)]">
+                      الأعمدة / المناطق المستبعدة ({formatIntEn(areaRugLayout.hallConfig.exclusionZones.length)})
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="hall-add-exclusion-btn"
+                      onClick={() =>
+                        applyHallConfigUpdate(
+                          {
+                            exclusionZones: [
+                              ...areaRugLayout.hallConfig.exclusionZones,
+                              {
+                                id: uid('excl'),
+                                label: `عمود ${areaRugLayout.hallConfig.exclusionZones.length + 1}`,
+                                xNorm: 0.5,
+                                yNorm: 0.5,
+                                widthM: 1.0,
+                                lengthM: 1.0,
+                              },
+                            ],
+                          },
+                          true,
+                        )
+                      }
+                      className="rounded border border-red-400/50 bg-red-500/10 px-2 py-0.5 text-[10px] font-bold text-red-300"
+                    >
+                      + إضافة عائق
+                    </button>
+                  </div>
+                  {areaRugLayout.hallConfig.exclusionZones.map((z) => (
+                    <div key={z.id} className="grid grid-cols-5 gap-1 items-center rounded border border-red-500/30 bg-[var(--fp-panel)] p-1 text-[9px]">
+                      <input
+                        type="text"
+                        value={z.label}
+                        onChange={(e) =>
+                          applyHallConfigUpdate({
+                            exclusionZones: areaRugLayout.hallConfig.exclusionZones.map((x) =>
+                              x.id === z.id ? { ...x, label: e.target.value } : x,
+                            ),
+                          })
+                        }
+                        className="rounded border border-[var(--fp-border)] bg-transparent px-1 py-0.5"
+                      />
+                      <EnglishNumberInput
+                        value={z.widthM}
+                        title="عرض العائق m"
+                        onValueChange={(raw) => {
+                          const v = Number(raw);
+                          if (raw !== '' && v > 0) {
+                            applyHallConfigUpdate({
+                              exclusionZones: areaRugLayout.hallConfig.exclusionZones.map((x) =>
+                                x.id === z.id ? { ...x, widthM: v } : x,
+                              ),
+                            });
+                          }
+                        }}
+                        className="rounded border border-[var(--fp-border)] bg-transparent px-1 py-0.5 font-num"
+                      />
+                      <EnglishNumberInput
+                        value={z.lengthM}
+                        title="طول العائق m"
+                        onValueChange={(raw) => {
+                          const v = Number(raw);
+                          if (raw !== '' && v > 0) {
+                            applyHallConfigUpdate({
+                              exclusionZones: areaRugLayout.hallConfig.exclusionZones.map((x) =>
+                                x.id === z.id ? { ...x, lengthM: v } : x,
+                              ),
+                            });
+                          }
+                        }}
+                        className="rounded border border-[var(--fp-border)] bg-transparent px-1 py-0.5 font-num"
+                      />
+                      <EnglishNumberInput
+                        value={Math.round(z.xNorm * 100)}
+                        title="موضع X %"
+                        onValueChange={(raw) => {
+                          const v = Number(raw);
+                          if (raw !== '' && v >= 5 && v <= 95) {
+                            applyHallConfigUpdate({
+                              exclusionZones: areaRugLayout.hallConfig.exclusionZones.map((x) =>
+                                x.id === z.id ? { ...x, xNorm: v / 100 } : x,
+                              ),
+                            });
+                          }
+                        }}
+                        className="rounded border border-[var(--fp-border)] bg-transparent px-1 py-0.5 font-num"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          applyHallConfigUpdate(
+                            {
+                              exclusionZones: areaRugLayout.hallConfig.exclusionZones.filter((x) => x.id !== z.id),
+                            },
+                            true,
+                          )
+                        }
+                        className="grid place-items-center text-red-400 hover:text-red-300"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+
+                {/* 0° vs 90° Live Comparison */}
+                {hallComparison && (
+                  <div className="rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] p-2 space-y-1.5" data-testid="hall-orientation-compare">
+                    <div className="text-[10px] font-bold text-[var(--fp-gold)]">
+                      مقارنة اتجاه الفرش (0° مقابل 90°)
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {([
+                        [0, hallComparison.deg0],
+                        [90, hallComparison.deg90],
+                      ] as const).map(([deg, res]) => {
+                        const isRec = hallComparison.recommendedDeg === deg;
+                        const isCurr = areaRugLayout.hallConfig.orientationDeg === deg;
+                        return (
+                          <button
+                            key={deg}
+                            type="button"
+                            onClick={() => applyHallConfigUpdate({ orientationDeg: deg }, true)}
+                            className={`rounded border p-1.5 text-right text-[10px] transition-colors ${
+                              isCurr
+                                ? 'border-[var(--fp-gold)] bg-amber-500/15'
+                                : 'border-[var(--fp-border)] hover:border-[var(--fp-cyan)]'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between font-bold">
+                              <span className="font-num">{deg}°</span>
+                              {isRec && <span className="text-[#10B981]">الأفضل</span>}
+                            </div>
+                            <div className="font-num text-[var(--fp-muted)]">
+                              {formatIntEn(res.totalPieces)} قطعة · {res.coveragePct.toFixed(1)}%
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {hallPreviewResult && hallPreviewResult.warnings.length > 0 && (
+                  <div className="flex items-start gap-1.5 rounded-lg border border-amber-500/45 bg-amber-500/10 p-2 text-[10px] text-amber-300">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                    <span>{hallPreviewResult.warnings[0]}</span>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  data-testid="hall-generate-btn"
+                  onClick={() => applyHallConfigUpdate({}, true)}
+                  className="w-full rounded-lg bg-[#38BDF8] py-1.5 text-[11px] font-extrabold text-[#080F1D] hover:brightness-105"
+                >
+                  تطبيق وتحديث توزيع القاعة ({formatIntEn(hallPreviewResult?.totalPieces ?? 0)} قطعة)
+                </button>
+              </div>
+            )}
+
+            {/* SELECTED RUG METRIC SIZING, SHAPE, POSITION, ROTATION & REALISM */}
+            {selectedRug && (
+              <div className="space-y-2 border-t border-[var(--fp-border)] pt-2">
+                <label className="block space-y-0.5">
+                  <span className="text-[10px] text-[var(--fp-muted)]">مقاسات سجاد قياسية (اختيار سريع)</span>
+                  <select
+                    value=""
+                    onChange={(e) => {
+                      const preset = STANDARD_RUG_PRESETS.find((p) => p.id === e.target.value);
+                      if (!preset) return;
+                      updateSelectedRug(
+                        (r) => ({
+                          ...r,
+                          shape: preset.shape,
+                          widthM: preset.widthM,
+                          lengthM: preset.lengthM,
+                        }),
+                        true,
+                      );
+                    }}
+                    className="w-full rounded border border-[var(--fp-border)] bg-[var(--fp-surface-alt)] px-2 py-1 text-[11px]"
+                  >
+                    <option value="">اختر مقاساً قياسياً أو عدّل يدوياً أدناه...</option>
+                    {STANDARD_RUG_PRESETS.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <div className="grid grid-cols-3 gap-1">
+                  {([
+                    ['rect', 'مستطيلة'],
+                    ['square', 'مربعة'],
+                    ['round', 'دائرية'],
+                    ['oval', 'بيضاوية'],
+                    ['runner', 'مشاية'],
+                    ['free_alpha', 'شفافة PNG'],
+                  ] as [AreaRugShape, string][]).map(([sh, label]) => (
+                    <button
+                      key={sh}
+                      type="button"
+                      onClick={() =>
+                        updateSelectedRug(
+                          (r) => ({
+                            ...r,
+                            shape: sh,
+                            widthM: sh === 'round' || sh === 'square' ? r.lengthM : r.widthM,
+                          }),
+                          true,
+                        )
+                      }
+                      className={`rounded border py-1 text-[10px] font-semibold ${
+                        selectedRug.shape === sh
+                          ? 'border-[var(--fp-gold)] bg-amber-500/15 text-[var(--fp-gold)]'
+                          : 'border-[var(--fp-border)] text-[var(--fp-muted)]'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Exact Unconstrained Metric Dimensions */}
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[10px]">
+                    <span className="text-[var(--fp-muted)]">الأبعاد الواقعية (بدون قص للنقشة)</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateSelectedRug((r) => ({ ...r, aspectLocked: !r.aspectLocked }), true)
+                      }
+                      className={`flex items-center gap-1 rounded border px-1.5 py-0.5 text-[9px] font-bold ${
+                        selectedRug.aspectLocked
+                          ? 'border-[var(--fp-gold)] text-[var(--fp-gold)]'
+                          : 'border-[var(--fp-border)] text-[var(--fp-muted)]'
+                      }`}
+                    >
+                      {selectedRug.aspectLocked ? <Lock className="h-2.5 w-2.5" /> : <Unlock className="h-2.5 w-2.5" />}
+                      <span>{selectedRug.aspectLocked ? 'نسبة مقفلة' : 'أبعاد حرة'}</span>
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <label className="space-y-0.5">
+                      <span className="text-[10px] text-[var(--fp-muted)]">
+                        {selectedRug.shape === 'round' ? 'القطر (m)' : 'العرض (m)'}
+                      </span>
+                      <EnglishNumberInput
+                        data-testid="rug-width-m"
+                        value={selectedRug.shape === 'round' || selectedRug.shape === 'square' ? selectedRug.lengthM : selectedRug.widthM}
+                        onValueChange={(raw) => {
+                          const v = Number(raw);
+                          if (raw === '' || !Number.isFinite(v) || v < 0.2 || v > 50) return;
+                          updateSelectedRug((r) => {
+                            if (r.shape === 'round' || r.shape === 'square') {
+                              return { ...r, widthM: v, lengthM: v };
+                            }
+                            const ratio = r.widthM > 0 ? r.lengthM / r.widthM : 1;
+                            const nextL = r.aspectLocked ? Number(Math.max(0.2, v * ratio).toFixed(2)) : r.lengthM;
+                            return { ...r, widthM: v, lengthM: nextL };
+                          });
+                        }}
+                        className="w-full rounded border border-[var(--fp-border)] bg-[var(--fp-surface-alt)] px-2 py-1 text-[11px] font-num"
+                      />
+                    </label>
+                    <label className="space-y-0.5">
+                      <span className="text-[10px] text-[var(--fp-muted)]">الطول (m)</span>
+                      <EnglishNumberInput
+                        data-testid="rug-length-m"
+                        value={selectedRug.lengthM}
+                        onValueChange={(raw) => {
+                          const v = Number(raw);
+                          if (raw === '' || !Number.isFinite(v) || v < 0.2 || v > 50) return;
+                          updateSelectedRug((r) => {
+                            if (r.shape === 'round' || r.shape === 'square') {
+                              return { ...r, widthM: v, lengthM: v };
+                            }
+                            const ratio = r.lengthM > 0 ? r.widthM / r.lengthM : 1;
+                            const nextW = r.aspectLocked ? Number(Math.max(0.2, v * ratio).toFixed(2)) : r.widthM;
+                            return { ...r, lengthM: v, widthM: nextW };
+                          });
+                        }}
+                        className="w-full rounded border border-[var(--fp-border)] bg-[var(--fp-surface-alt)] px-2 py-1 text-[11px] font-num"
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                {/* Live Room Fit & Obstacle Alert */}
+                {(() => {
+                  const bounds = checkRugInsideFloorAndClear(
+                    selectedRug,
+                    roomSpec,
+                    areaRugLayout.hallConfig.exclusionZones,
+                  );
+                  if (!bounds.exceedsRoom && !bounds.intersectsExclusion) return null;
+                  return (
+                    <div
+                      data-testid="rug-overflow-warning"
+                      className="flex items-start gap-1.5 rounded-lg border border-red-500/45 bg-red-500/12 p-2 text-[10px] text-red-300"
+                    >
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                      <span>
+                        {bounds.exceedsRoom
+                          ? 'مقاس السجادة أو موضعها يتجاوز حدود الغرفة الحالية — سيُحتسب المساحة الفعلية للسجادة، وتظهر حواف التجاوز خارج الجدران في المخطط.'
+                          : 'السجادة تتداخل مع منطقة عمود/عائق مستبعدة.'}
+                      </span>
+                    </div>
+                  );
+                })()}
+
+                {/* Alignment + Continuous Rotation */}
+                <div className="space-y-1.5 rounded-lg border border-[var(--fp-border)] bg-[var(--fp-surface-alt)] p-2">
+                  <div className="flex items-center justify-between text-[10px]">
+                    <span className="flex items-center gap-1 font-bold text-[var(--fp-cyan)]">
+                      <Compass className="h-3 w-3" /> الموضع والتدوير الحر
+                    </span>
+                    <span className="font-num font-bold">{Math.round(selectedRug.rotationDeg)}°</span>
+                  </div>
+                  <input
+                    type="range"
+                    data-testid="rug-rotation-slider"
+                    min="-180"
+                    max="180"
+                    step="1"
+                    disabled={selectedRug.locked}
+                    value={Math.max(-180, Math.min(180, Math.round(selectedRug.rotationDeg)))}
+                    onChange={(e) =>
+                      updateSelectedRug((r) => ({ ...r, rotationDeg: Number(e.target.value) }))
+                    }
+                    className="w-full accent-[#F5C451]"
+                  />
+                  <div className="flex flex-wrap gap-1">
+                    {RUG_ROTATION_PRESETS.map((deg) => (
+                      <button
+                        key={deg}
+                        type="button"
+                        onClick={() => updateSelectedRug((r) => ({ ...r, rotationDeg: deg === 360 ? 0 : deg }), true)}
+                        className="rounded border border-[var(--fp-border)] px-1.5 py-0.5 text-[9px] font-num hover:border-[var(--fp-gold)]"
+                      >
+                        {deg}°
+                      </button>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-3 gap-1 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => updateSelectedRug((r) => centerRugInRoom(r), true)}
+                      className="rounded border border-[var(--fp-border)] py-1 text-[10px] font-semibold hover:bg-slate-500/10"
+                    >
+                      توسيط
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateSelectedRug(
+                          (r) => alignRugInRoom(r, 'left', studio.roomWidthM, studio.roomLengthM),
+                          true,
+                        )
+                      }
+                      className="rounded border border-[var(--fp-border)] py-1 text-[10px] hover:bg-slate-500/10"
+                    >
+                      محاذاة يسار
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateSelectedRug(
+                          (r) => alignRugInRoom(r, 'right', studio.roomWidthM, studio.roomLengthM),
+                          true,
+                        )
+                      }
+                      className="rounded border border-[var(--fp-border)] py-1 text-[10px] hover:bg-slate-500/10"
+                    >
+                      محاذاة يمين
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateSelectedRug((r) => ({
+                          ...r,
+                          perspectiveMode: r.perspectiveMode === 'free_quad' ? 'floor_aligned' : 'free_quad',
+                        }), true)
+                      }
+                      className={`col-span-2 rounded border py-1 text-[10px] font-semibold ${
+                        selectedRug.perspectiveMode === 'free_quad'
+                          ? 'border-[var(--fp-gold)] bg-amber-500/15 text-[var(--fp-gold)]'
+                          : 'border-[var(--fp-border)]'
+                      }`}
+                    >
+                      {selectedRug.perspectiveMode === 'free_quad'
+                        ? 'المنظور: زوايا حرة (4 نقاط)'
+                        : 'المنظور: مطابقة تلقائية للأرضية'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => updateSelectedRug((r) => resetRugTransform(r), true)}
+                      className="rounded border border-[var(--fp-border)] py-1 text-[10px] hover:bg-slate-500/10"
+                    >
+                      تصفير التحويل
+                    </button>
+                  </div>
+                </div>
+
+                {/* Realism & Pricing */}
+                <div className="space-y-1.5 rounded-lg border border-[var(--fp-border)] bg-[var(--fp-surface-alt)] p-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
+                    <label className="flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={selectedRug.neutralColorPreview}
+                        onChange={(e) =>
+                          updateSelectedRug((r) => ({ ...r, neutralColorPreview: e.target.checked }), true)
+                        }
+                        className="accent-[#38BDF8]"
+                      />
+                      <span>عرض اللون الأصلي المحايد (بدون تلوين الغرفة)</span>
+                    </label>
+                    <label className="flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={selectedRug.fringeEnabled}
+                        onChange={(e) =>
+                          updateSelectedRug((r) => ({ ...r, fringeEnabled: e.target.checked }), true)
+                        }
+                        className="accent-[#F5C451]"
+                      />
+                      <span>شراشيب جانبية</span>
+                    </label>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <label className="space-y-0.5">
+                      <div className="flex justify-between text-[9px] text-[var(--fp-muted)]">
+                        <span>ظل التلامس</span>
+                        <span className="font-num">{Math.round(selectedRug.shadowIntensity * 100)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min="0"
+                        max="100"
+                        value={Math.round(selectedRug.shadowIntensity * 100)}
+                        onChange={(e) =>
+                          updateSelectedRug((r) => ({ ...r, shadowIntensity: Number(e.target.value) / 100 }))
+                        }
+                        className="w-full accent-[#F5C451]"
+                      />
+                    </label>
+                    <label className="space-y-0.5">
+                      <div className="flex justify-between text-[9px] text-[var(--fp-muted)]">
+                        <span>سماكة الوبرة</span>
+                        <span className="font-num">{selectedRug.thicknessMm} mm</span>
+                      </div>
+                      <input
+                        type="range"
+                        min="0"
+                        max="30"
+                        value={selectedRug.thicknessMm}
+                        onChange={(e) =>
+                          updateSelectedRug((r) => ({ ...r, thicknessMm: Number(e.target.value) }))
+                        }
+                        className="w-full accent-[#38BDF8]"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-[var(--fp-border)]">
+                    <label className="space-y-0.5">
+                      <span className="text-[9px] text-[var(--fp-muted)]">نظام تسعير السجادة</span>
+                      <select
+                        value={selectedRug.pricingMode ?? 'per_m2'}
+                        onChange={(e) =>
+                          updateSelectedRug(
+                            (r) => ({ ...r, pricingMode: e.target.value as 'per_m2' | 'per_piece' }),
+                            true,
+                          )
+                        }
+                        className="w-full rounded border border-[var(--fp-border)] bg-[var(--fp-panel)] px-1.5 py-1 text-[10px]"
+                      >
+                        <option value="per_m2">بالمتر المربع (m²)</option>
+                        <option value="per_piece">بالقطعة الجاهزة</option>
+                      </select>
+                    </label>
+                    {(selectedRug.pricingMode ?? 'per_m2') === 'per_piece' ? (
+                      <label className="space-y-0.5">
+                        <span className="text-[9px] text-[var(--fp-muted)]">سعر القطعة (SAR)</span>
+                        <EnglishNumberInput
+                          value={selectedRug.piecePrice ?? 0}
+                          onValueChange={(raw) => {
+                            const v = Number(raw);
+                            if (raw !== '' && Number.isFinite(v) && v >= 0) {
+                              updateSelectedRug((r) => ({ ...r, piecePrice: v }));
+                            }
+                          }}
+                          className="w-full rounded border border-[var(--fp-border)] bg-[var(--fp-panel)] px-1.5 py-1 text-[10px] font-num"
+                        />
+                      </label>
+                    ) : (
+                      <div className="flex flex-col justify-end text-[10px] text-[var(--fp-muted)] pb-1">
+                        <span>مساحة القطعة:</span>
+                        <span className="font-num font-bold text-[var(--fp-gold)]">
+                          {formatArea(
+                            computeRugSingleAreaM2(selectedRug.shape, selectedRug.lengthM, selectedRug.widthM),
+                          )}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Live Studio Coverage Union Summary */}
+            <div
+              data-testid="rug-studio-coverage-card"
+              className="rounded-lg border border-cyan-500/30 bg-slate-950/60 p-2 text-[10px] space-y-1"
+            >
+              <div className="flex justify-between">
+                <span className="text-[var(--fp-muted)]">القطع / المساحة المباعة</span>
+                <span className="font-num font-bold text-[var(--fp-gold)]">
+                  {formatIntEn(rugStats.totalPieces)} قطعة · {formatArea(rugStats.soldAreaM2)}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[var(--fp-muted)]">المساحة المغطاة من الأرضية (بدون تكرار)</span>
+                <span className="font-num font-bold text-[var(--fp-cyan)]">
+                  {formatArea(rugStats.coveredUnionAreaM2)} ({rugStats.coveragePct.toFixed(1)}%)
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[var(--fp-muted)]">المساحة المتبقية ({formatArea(rugStats.roomNetAreaM2)} مرجع)</span>
+                <span className="font-num font-semibold text-slate-300">
+                  {formatArea(rugStats.remainingAreaM2)}
+                </span>
+              </div>
+              {rugStats.hasOverlap && (
+                <div className="text-[9.5px] text-amber-300 font-semibold">
+                  ملاحظة: يوجد تداخل بين القطع بمقدار <span className="font-num">{formatArea(rugStats.overlapAreaM2)}</span> (لا يُحتسب مرتين في التغطية).
+                </div>
+              )}
+            </div>
           </div>
         )}
 
@@ -495,18 +1652,24 @@ export function StudioControls({
             className="flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-[var(--fp-border)] py-2 px-3 text-[11px] font-semibold text-[var(--fp-cyan)] hover:bg-sky-500/10"
           >
             <Upload className="h-3.5 w-3.5" />
-            <span>رفع صورة خامة مخصصة (PNG / JPG / WebP)</span>
+            <span>
+              {isNonLegacyAreaRug
+                ? 'رفع صورة سجادة كاملة (PNG / JPG / WebP)'
+                : 'رفع صورة خامة مخصصة (PNG / JPG / WebP)'}
+            </span>
             <input type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={onUploadCustomTexture} />
           </label>
-          <button
-            type="button"
-            data-testid="studio-flat-repeat-preview-btn"
-            onClick={onOpenRepeatPreview}
-            className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-[var(--fp-gold)]/55 bg-amber-500/10 py-1.5 text-[11px] font-bold text-[var(--fp-gold)] hover:bg-amber-500/20"
-          >
-            <Grid3X3 className="h-3.5 w-3.5" />
-            <span>معاينة التكرار 3×3 والقص</span>
-          </button>
+          {!isNonLegacyAreaRug && (
+            <button
+              type="button"
+              data-testid="studio-flat-repeat-preview-btn"
+              onClick={onOpenRepeatPreview}
+              className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-[var(--fp-gold)]/55 bg-amber-500/10 py-1.5 text-[11px] font-bold text-[var(--fp-gold)] hover:bg-amber-500/20"
+            >
+              <Grid3X3 className="h-3.5 w-3.5" />
+              <span>معاينة التكرار 3×3 والقص</span>
+            </button>
+          )}
         </div>
       </AccordionGroup>
 
@@ -821,111 +1984,113 @@ export function StudioControls({
           مواءمة المنظور مع حدود الأرضية
         </button>
 
-        {(() => {
+        {!isNonLegacyAreaRug && (() => {
           const repLenCm = Math.round((activeLayer.repeatLengthCm ?? activeLayer.tileSizeM * 100) * 10) / 10;
           const repWidCm = Math.round((activeLayer.repeatWidthCm ?? (activeLayer.tileWidthM ?? activeLayer.tileSizeM) * 100) * 10) / 10;
           const aspectLocked = activeLayer.repeatAspectLocked !== false;
           const ratio = Math.max(0.05, repWidCm / Math.max(1, repLenCm));
           return (
-            <div className="space-y-2 rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] p-2">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="font-semibold text-[var(--fp-gold)]">مقاس التكرار الفعلي للنقشة (cm)</span>
+            <>
+              <div className="space-y-2 rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] p-2">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="font-semibold text-[var(--fp-gold)]">مقاس التكرار الفعلي للنقشة (cm)</span>
+                  <button
+                    type="button"
+                    data-testid="studio-repeat-lock-btn"
+                    onClick={() => onUpdateLayer({ repeatAspectLocked: !aspectLocked }, true)}
+                    className={`rounded border px-2 py-0.5 text-[10px] font-semibold ${
+                      aspectLocked
+                        ? 'border-[var(--fp-gold)] bg-amber-500/15 text-[var(--fp-gold)]'
+                        : 'border-[var(--fp-border)] text-[var(--fp-muted)]'
+                    }`}
+                  >
+                    {aspectLocked ? 'التناسب مقفل' : 'التناسب حر'}
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <label className="space-y-0.5">
+                    <span className="text-[10px] text-[var(--fp-muted)]">عرض التكرار (cm)</span>
+                    <EnglishNumberInput
+                      data-testid="studio-repeat-width-cm"
+                      value={repWidCm}
+                      onValueChange={(raw) => {
+                        const v = Number(raw);
+                        if (raw === '' || !Number.isFinite(v) || v < 10) return;
+                        const nextW = Math.min(800, v);
+                        const nextL = aspectLocked ? Math.max(10, Math.min(800, Number((nextW / ratio).toFixed(2)))) : repLenCm;
+                        onUpdateLayer({
+                          repeatWidthCm: nextW,
+                          repeatLengthCm: nextL,
+                          tileWidthM: Number((nextW / 100).toFixed(4)),
+                          tileSizeM: Number((nextL / 100).toFixed(4)),
+                        });
+                      }}
+                      className="w-full rounded border border-[var(--fp-border)] bg-[var(--fp-surface-alt)] px-2 py-1 text-[11px] font-num"
+                    />
+                  </label>
+                  <label className="space-y-0.5">
+                    <span className="text-[10px] text-[var(--fp-muted)]">طول التكرار (cm)</span>
+                    <EnglishNumberInput
+                      data-testid="studio-repeat-length-cm"
+                      value={repLenCm}
+                      onValueChange={(raw) => {
+                        const v = Number(raw);
+                        if (raw === '' || !Number.isFinite(v) || v < 10) return;
+                        const nextL = Math.min(800, v);
+                        const nextW = aspectLocked ? Math.max(10, Math.min(800, Number((nextL * ratio).toFixed(2)))) : repWidCm;
+                        onUpdateLayer({
+                          repeatWidthCm: nextW,
+                          repeatLengthCm: nextL,
+                          tileWidthM: Number((nextW / 100).toFixed(4)),
+                          tileSizeM: Number((nextL / 100).toFixed(4)),
+                        });
+                      }}
+                      className="w-full rounded border border-[var(--fp-border)] bg-[var(--fp-surface-alt)] px-2 py-1 text-[11px] font-num"
+                    />
+                  </label>
+                </div>
                 <button
                   type="button"
-                  data-testid="studio-repeat-lock-btn"
-                  onClick={() => onUpdateLayer({ repeatAspectLocked: !aspectLocked }, true)}
-                  className={`rounded border px-2 py-0.5 text-[10px] font-semibold ${
-                    aspectLocked
-                      ? 'border-[var(--fp-gold)] bg-amber-500/15 text-[var(--fp-gold)]'
-                      : 'border-[var(--fp-border)] text-[var(--fp-muted)]'
-                  }`}
+                  onClick={onOpenRepeatPreview}
+                  className="flex w-full items-center justify-center gap-1 rounded border border-[var(--fp-border)] py-1 text-[10px] font-semibold text-[var(--fp-cyan)] hover:bg-sky-500/10"
                 >
-                  {aspectLocked ? 'التناسب مقفل' : 'التناسب حر'}
+                  <Grid3X3 className="h-3 w-3" />
+                  <span>فحص تلاصق 3×3 قبل التثبيت</span>
                 </button>
               </div>
-              <div className="grid grid-cols-2 gap-1.5">
-                <label className="space-y-0.5">
-                  <span className="text-[10px] text-[var(--fp-muted)]">عرض التكرار (cm)</span>
-                  <EnglishNumberInput
-                    data-testid="studio-repeat-width-cm"
-                    value={repWidCm}
-                    onValueChange={(raw) => {
-                      const v = Number(raw);
-                      if (raw === '' || !Number.isFinite(v) || v < 10) return;
-                      const nextW = Math.min(800, v);
-                      const nextL = aspectLocked ? Math.max(10, Math.min(800, Number((nextW / ratio).toFixed(2)))) : repLenCm;
-                      onUpdateLayer({
-                        repeatWidthCm: nextW,
-                        repeatLengthCm: nextL,
-                        tileWidthM: Number((nextW / 100).toFixed(4)),
-                        tileSizeM: Number((nextL / 100).toFixed(4)),
-                      });
-                    }}
-                    className="w-full rounded border border-[var(--fp-border)] bg-[var(--fp-surface-alt)] px-2 py-1 text-[11px] font-num"
-                  />
-                </label>
-                <label className="space-y-0.5">
-                  <span className="text-[10px] text-[var(--fp-muted)]">طول التكرار (cm)</span>
-                  <EnglishNumberInput
-                    data-testid="studio-repeat-length-cm"
-                    value={repLenCm}
-                    onValueChange={(raw) => {
-                      const v = Number(raw);
-                      if (raw === '' || !Number.isFinite(v) || v < 10) return;
-                      const nextL = Math.min(800, v);
-                      const nextW = aspectLocked ? Math.max(10, Math.min(800, Number((nextL * ratio).toFixed(2)))) : repWidCm;
-                      onUpdateLayer({
-                        repeatWidthCm: nextW,
-                        repeatLengthCm: nextL,
-                        tileWidthM: Number((nextW / 100).toFixed(4)),
-                        tileSizeM: Number((nextL / 100).toFixed(4)),
-                      });
-                    }}
-                    className="w-full rounded border border-[var(--fp-border)] bg-[var(--fp-surface-alt)] px-2 py-1 text-[11px] font-num"
-                  />
-                </label>
-              </div>
-              <button
-                type="button"
-                onClick={onOpenRepeatPreview}
-                className="flex w-full items-center justify-center gap-1 rounded border border-[var(--fp-border)] py-1 text-[10px] font-semibold text-[var(--fp-cyan)] hover:bg-sky-500/10"
-              >
-                <Grid3X3 className="h-3 w-3" />
-                <span>فحص تلاصق 3×3 قبل التثبيت</span>
-              </button>
-            </div>
+
+              <label className="block space-y-1">
+                <div className="flex justify-between text-[11px]">
+                  <span className="text-[var(--fp-muted)]">حجم تكرار النقشة (m)</span>
+                  <span className="font-num">{formatNum(activeLayer.tileSizeM)} m</span>
+                </div>
+                <input
+                  type="range"
+                  min="40"
+                  max="350"
+                  value={Math.round(activeLayer.tileSizeM * 100)}
+                  onChange={(e) => {
+                    const nextLenCm = Number(e.target.value);
+                    const curLenCm = Math.max(10, activeLayer.repeatLengthCm ?? activeLayer.tileSizeM * 100);
+                    const curWidCm = Math.max(10, activeLayer.repeatWidthCm ?? (activeLayer.tileWidthM ?? activeLayer.tileSizeM) * 100);
+                    const ratio = curWidCm / curLenCm;
+                    const nextWidCm =
+                      activeLayer.repeatAspectLocked !== false
+                        ? Math.max(10, Math.min(800, Number((nextLenCm * ratio).toFixed(2))))
+                        : curWidCm;
+                    onUpdateLayer({
+                      tileSizeM: nextLenCm / 100,
+                      tileWidthM: nextWidCm / 100,
+                      repeatLengthCm: nextLenCm,
+                      repeatWidthCm: nextWidCm,
+                    });
+                  }}
+                  className="w-full accent-[#38BDF8]"
+                />
+              </label>
+            </>
           );
         })()}
-
-        <label className="block space-y-1">
-          <div className="flex justify-between text-[11px]">
-            <span className="text-[var(--fp-muted)]">حجم تكرار النقشة (m)</span>
-            <span className="font-num">{formatNum(activeLayer.tileSizeM)} m</span>
-          </div>
-          <input
-            type="range"
-            min="40"
-            max="350"
-            value={Math.round(activeLayer.tileSizeM * 100)}
-            onChange={(e) => {
-              const nextLenCm = Number(e.target.value);
-              const curLenCm = Math.max(10, activeLayer.repeatLengthCm ?? activeLayer.tileSizeM * 100);
-              const curWidCm = Math.max(10, activeLayer.repeatWidthCm ?? (activeLayer.tileWidthM ?? activeLayer.tileSizeM) * 100);
-              const ratio = curWidCm / curLenCm;
-              const nextWidCm =
-                activeLayer.repeatAspectLocked !== false
-                  ? Math.max(10, Math.min(800, Number((nextLenCm * ratio).toFixed(2))))
-                  : curWidCm;
-              onUpdateLayer({
-                tileSizeM: nextLenCm / 100,
-                tileWidthM: nextWidCm / 100,
-                repeatLengthCm: nextLenCm,
-                repeatWidthCm: nextWidCm,
-              });
-            }}
-            className="w-full accent-[#38BDF8]"
-          />
-        </label>
         <label className="block space-y-1">
           <div className="flex justify-between text-[11px]">
             <span className="text-[var(--fp-muted)]">عمق المنظور (الضيق البعيد)</span>
@@ -1050,22 +2215,33 @@ export function StudioControls({
       {/* 8. Transfer to Calculator */}
       <div className="rounded-xl border border-[var(--fp-border)] bg-[var(--fp-surface)] p-3.5 space-y-2.5">
         <div className="text-[12px] font-bold text-[var(--fp-gold)]">
-          نقل الغرفة إلى حاسبة القص
+          {isNonLegacyAreaRug ? 'نقل سجاد القطع إلى الحاسبة' : 'نقل الغرفة إلى حاسبة القص'}
         </div>
         <input
           type="text"
           value={sendRoomName}
           onChange={(e) => setSendRoomName(e.target.value)}
-          placeholder={studio.roomShape === 'lshape' ? 'مثال: صالة L رئيسية' : 'مثال: مجلس الضيوف'}
+          placeholder={
+            isNonLegacyAreaRug
+              ? 'مثال: سجاد صالة الضيوف'
+              : studio.roomShape === 'lshape'
+                ? 'مثال: صالة L رئيسية'
+                : 'مثال: مجلس الضيوف'
+          }
           className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs"
         />
         <button
           type="button"
+          data-testid="studio-send-to-calc-btn"
           onClick={() => onSendToCalculator(sendRoomName)}
           className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#F5C451] py-2.5 px-3 text-xs font-extrabold text-[#080F1D] hover:brightness-105 transition-all"
         >
           <Send className="h-3.5 w-3.5" />
-          <span>إرسال ({studio.roomShape === 'lshape' ? 'حرف L' : 'مستطيلة'} · {formatArea(currentNetArea)}) للحاسبة</span>
+          <span>
+            {isNonLegacyAreaRug
+              ? `إرسال (${formatIntEn(rugStats.totalPieces)} قطعة · ${formatArea(rugStats.soldAreaM2)}) للحاسبة`
+              : `إرسال (${studio.roomShape === 'lshape' ? 'حرف L' : 'مستطيلة'} · ${formatArea(currentNetArea)}) للحاسبة`}
+          </span>
         </button>
       </div>
     </div>

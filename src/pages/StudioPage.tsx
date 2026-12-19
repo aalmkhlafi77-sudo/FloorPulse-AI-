@@ -5,6 +5,7 @@ import {
   Pentagon,
   Grid,
   Armchair,
+  Square,
   Undo2,
   Redo2,
   Maximize2,
@@ -18,11 +19,15 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import {
+  AreaRugCropMargins,
+  AreaRugLayoutState,
   CatalogItem,
   CompareMode,
   FurnitureAsset,
   MaterialLayerConfig,
+  Point2D,
   RoomScene,
+  StudioAreaRugItem,
   StudioProp,
   StudioTool,
 } from '../types';
@@ -43,12 +48,26 @@ import {
   screenToScene,
   ViewportTransform,
 } from '../engines/visualization/homography';
-import { roomNetArea } from '../engines/cutting/cuttingEngine';
+import { cleanGeom, roomNetArea } from '../engines/cutting/cuttingEngine';
+import {
+  getRugFootprintCornersMeters,
+  isPointInRugMeters,
+  scenePointToFloorMeters,
+} from '../engines/areaRug/rugGeometry';
+import {
+  createDefaultAreaRugItem,
+  createInitialAreaRugLayout,
+  resolveEffectiveAreaRugLayout,
+} from '../engines/areaRug/rugPlacement';
+import { generateHallRugLayout } from '../engines/areaRug/rugLayoutEngine';
+import { getRugCanvasHandlePositions } from '../engines/areaRug/rugRenderer';
 import { validateAndReadImageFile } from '../services/images/imageValidation';
 import { isAllowedImageSource } from '../services/images/imagePolicy';
 import { formatArea, triggerDownload, uid } from '../utils/format';
 import { StudioControls } from '../components/studio/StudioControls';
 import { FlatRepeatPreviewModal } from '../components/studio/FlatRepeatPreviewModal';
+import { RugBlueprint2DCanvas } from '../components/studio/RugBlueprint2DCanvas';
+import { RugRectifyModal } from '../components/studio/RugRectifyModal';
 
 interface StudioPageProps {
   store: FloorPulseStore;
@@ -93,6 +112,7 @@ export function StudioPage({ store }: StudioPageProps) {
     textureA: null,
     textureB: null,
     propImages: new Map(),
+    rugImages: new Map(),
   });
   const rafRef = useRef<number | null>(null);
   const studioRef = useRef(studio);
@@ -104,9 +124,14 @@ export function StudioPage({ store }: StudioPageProps) {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [swatchQuery, setSwatchQuery] = useState('');
   const [hoveredHandle, setHoveredHandle] = useState<{ type: 'poly' | 'quad'; index: number } | null>(null);
+  const [rugHoveredHandle, setRugHoveredHandle] = useState<{
+    type: 'move' | 'resize' | 'rotate' | 'quad';
+    index?: number;
+  } | null>(null);
   const [resourceVersion, setResourceVersion] = useState(0);
   const [tracingPoly, setTracingPoly] = useState<{ x: number; y: number }[] | null>(null);
   const [repeatPreviewOpen, setRepeatPreviewOpen] = useState(false);
+  const [rectifyModalRugId, setRectifyModalRugId] = useState<string | null>(null);
   const [isSceneLoading, setIsSceneLoading] = useState(false);
   const [sceneLoadError, setSceneLoadError] = useState<string | null>(null);
   const sceneSwitchSeqRef = useRef(0);
@@ -121,6 +146,25 @@ export function StudioPage({ store }: StudioPageProps) {
     | { kind: 'prop'; id: string; dx: number; dy: number }
     | { kind: 'propRotate'; id: string; cx: number; cy: number; startAngle: number; origRotation: number }
     | { kind: 'propScale'; id: string; cx: number; cy: number; startDist: number; origScale: number }
+    | { kind: 'rugMove'; rugId: string; offsetXNorm: number; offsetYNorm: number }
+    | { kind: 'rugRotate'; rugId: string; cx: number; cy: number; startAngle: number; origRotationDeg: number }
+    | {
+        kind: 'rugResize';
+        rugId: string;
+        handleIndex: number;
+        origWidthM: number;
+        origLengthM: number;
+        aspectLocked: boolean;
+        centerM: Point2D;
+        rotationDeg: number;
+        shape: StudioAreaRugItem['shape'];
+      }
+    | {
+        kind: 'rugQuad';
+        rugId: string;
+        cornerIndex: number;
+        baseUv: [Point2D, Point2D, Point2D, Point2D];
+      }
   >(null);
 
   const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
@@ -133,6 +177,9 @@ export function StudioPage({ store }: StudioPageProps) {
     [allScenes, studio.sceneId],
   );
   const activeLayer: MaterialLayerConfig = studio.activeSide === 'A' ? studio.layerA : studio.layerB;
+  const effectiveAreaRugLayout = useMemo(() => resolveEffectiveAreaRugLayout(studio), [studio]);
+  const isNonLegacyAreaRug =
+    activeLayer.layingMode === 'center_rug' && !effectiveAreaRugLayout.legacyRepeatMode;
 
   const scheduleDraw = useCallback(() => {
     if (rafRef.current) return;
@@ -146,10 +193,12 @@ export function StudioPage({ store }: StudioPageProps) {
         panX: pan.x,
         panY: pan.y,
         hoveredHandle,
+        rugSelectedId: studioRef.current.areaRugLayout?.selectedRugId ?? null,
+        rugHoveredHandle,
         tracingPoly,
       });
     });
-  }, [activeTool, zoom, pan, hoveredHandle, tracingPoly]);
+  }, [activeTool, zoom, pan, hoveredHandle, rugHoveredHandle, tracingPoly]);
 
   // Load room scene image atomically & guard against out-of-order scene switches
   useEffect(() => {
@@ -250,10 +299,52 @@ export function StudioPage({ store }: StudioPageProps) {
     };
   }, [studio.props]);
 
+  // Preload distinct area-rug textures for multi-rug & alternating hall rendering
+  useEffect(() => {
+    let active = true;
+    const rugMap = resourcesRef.current.rugImages ?? new Map<string, HTMLImageElement>();
+    resourcesRef.current.rugImages = rugMap;
+    const urls = new Set<string>();
+    if (studio.layerA.textureUrl) urls.add(studio.layerA.textureUrl);
+    if (studio.layerB.textureUrl) urls.add(studio.layerB.textureUrl);
+    for (const r of studio.areaRugLayout?.rugs ?? []) {
+      if (r.textureUrl) urls.add(r.textureUrl);
+    }
+    if (studio.areaRugLayout?.hallConfig.altTextureUrl) {
+      urls.add(studio.areaRugLayout.hallConfig.altTextureUrl);
+    }
+    urls.forEach((url) => {
+      if (!rugMap.has(url)) {
+        loadImage(url).then((img) => {
+          if (!active || !img) return;
+          rugMap.set(url, img);
+          setResourceVersion((v) => v + 1);
+        });
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [studio.layerA.textureUrl, studio.layerB.textureUrl, studio.areaRugLayout]);
+
   // Redraw on any state/resource/viewport change
   useEffect(() => {
     scheduleDraw();
-  }, [studio, activeTool, zoom, pan, hoveredHandle, tracingPoly, resourceVersion, isFullscreen, prefs.studioPanelVisible, prefs.studioSplitPct, scheduleDraw]);
+  }, [
+    studio,
+    activeTool,
+    zoom,
+    pan,
+    hoveredHandle,
+    rugHoveredHandle,
+    tracingPoly,
+    resourceVersion,
+    isFullscreen,
+    prefs.studioPanelVisible,
+    prefs.studioSplitPct,
+    effectiveAreaRugLayout.viewMode,
+    scheduleDraw,
+  ]);
 
   // ResizeObserver keeps Canvas crisp across viewport/sidebar changes
   useEffect(() => {
@@ -444,6 +535,110 @@ export function StudioPage({ store }: StudioPageProps) {
       } else {
         updateStudio((prev) => ({ ...prev, selectedPropId: null }));
       }
+      return;
+    }
+
+    if (activeTool === 'rug' && isNonLegacyAreaRug) {
+      const hitRadius = 24 / Math.max(0.5, zoom);
+      const visibleRugs = effectiveAreaRugLayout.rugs.filter((r) => r.visible !== false);
+      const rugsToCheck = effectiveAreaRugLayout.mode === 'single' ? visibleRugs.slice(0, 1) : visibleRugs;
+      const selectedRug =
+        rugsToCheck.find((r) => r.id === effectiveAreaRugLayout.selectedRugId) ?? rugsToCheck[0] ?? null;
+
+      if (selectedRug && !selectedRug.locked) {
+        const handles = getRugCanvasHandlePositions(
+          selectedRug,
+          studio.perspectiveQuad,
+          studio.roomWidthM,
+          studio.roomLengthM,
+          activeLayer.perspectiveDepth,
+          zoom,
+        );
+        if (handles) {
+          if (Math.hypot(scenePt.x - handles.rotateKnob.x, scenePt.y - handles.rotateKnob.y) <= hitRadius) {
+            const startAngle = (Math.atan2(scenePt.y - handles.center.y, scenePt.x - handles.center.x) * 180) / Math.PI;
+            dragStateRef.current = {
+              kind: 'rugRotate',
+              rugId: selectedRug.id,
+              cx: handles.center.x,
+              cy: handles.center.y,
+              startAngle,
+              origRotationDeg: selectedRug.rotationDeg,
+            };
+            return;
+          }
+
+          const isFreeQuad = selectedRug.perspectiveMode === 'free_quad';
+          for (const h of handles.resizeHandles) {
+            if (isFreeQuad && h.kind === 'edge') continue;
+            if (Math.hypot(scenePt.x - h.point.x, scenePt.y - h.point.y) <= hitRadius) {
+              if (isFreeQuad && h.kind === 'corner') {
+                const cornersM = getRugFootprintCornersMeters(selectedRug, studio.roomWidthM, studio.roomLengthM);
+                const W = Math.max(0.5, studio.roomWidthM);
+                const L = Math.max(0.5, studio.roomLengthM);
+                const baseUv = cornersM.map((c) => ({ x: c.x / W, y: c.y / L })) as [
+                  Point2D,
+                  Point2D,
+                  Point2D,
+                  Point2D,
+                ];
+                dragStateRef.current = {
+                  kind: 'rugQuad',
+                  rugId: selectedRug.id,
+                  cornerIndex: h.index,
+                  baseUv,
+                };
+              } else {
+                dragStateRef.current = {
+                  kind: 'rugResize',
+                  rugId: selectedRug.id,
+                  handleIndex: h.index,
+                  origWidthM:
+                    selectedRug.shape === 'round' || selectedRug.shape === 'square'
+                      ? selectedRug.lengthM
+                      : selectedRug.widthM,
+                  origLengthM: selectedRug.lengthM,
+                  aspectLocked: selectedRug.aspectLocked,
+                  centerM: {
+                    x: selectedRug.centerXNorm * Math.max(0.5, studio.roomWidthM),
+                    y: selectedRug.centerYNorm * Math.max(0.5, studio.roomLengthM),
+                  },
+                  rotationDeg: selectedRug.rotationDeg,
+                  shape: selectedRug.shape,
+                };
+              }
+              return;
+            }
+          }
+        }
+      }
+
+      const mPt = scenePointToFloorMeters(
+        scenePt,
+        studio.perspectiveQuad,
+        studio.roomWidthM,
+        studio.roomLengthM,
+        activeLayer.perspectiveDepth,
+      );
+      if (mPt) {
+        const sortedDesc = [...rugsToCheck].sort((a, b) => b.zIndex - a.zIndex);
+        const hitRug = sortedDesc.find((r) =>
+          isPointInRugMeters(mPt.x, mPt.y, r, studio.roomWidthM, studio.roomLengthM, 0.08),
+        );
+        if (hitRug) {
+          handleUpdateAreaRugLayout((prev) => ({ ...prev, selectedRugId: hitRug.id }), false);
+          if (!hitRug.locked) {
+            const W = Math.max(0.5, studio.roomWidthM);
+            const L = Math.max(0.5, studio.roomLengthM);
+            dragStateRef.current = {
+              kind: 'rugMove',
+              rugId: hitRug.id,
+              offsetXNorm: hitRug.centerXNorm - mPt.x / W,
+              offsetYNorm: hitRug.centerYNorm - mPt.y / L,
+            };
+          }
+        }
+      }
     }
   };
 
@@ -472,7 +667,7 @@ export function StudioPage({ store }: StudioPageProps) {
     const scenePt = screenToScene(sx, sy, vt);
 
     if (!dragStateRef.current) {
-      // Hover detection for polygon/quad handles
+      // Hover detection for polygon/quad/rug handles
       if (activeTool === 'poly') {
         const hit = studio.floorPoly.findIndex((p) => Math.hypot(p.x - scenePt.x, p.y - scenePt.y) <= 22 / Math.max(0.5, zoom));
         setHoveredHandle(hit !== -1 ? { type: 'poly', index: hit } : null);
@@ -483,8 +678,38 @@ export function StudioPage({ store }: StudioPageProps) {
           margin: 16,
         });
         setHoveredHandle(hit !== -1 ? { type: 'quad', index: hit } : null);
-      } else if (hoveredHandle) {
-        setHoveredHandle(null);
+      } else if (activeTool === 'rug' && isNonLegacyAreaRug) {
+        const visibleRugs = effectiveAreaRugLayout.rugs.filter((r) => r.visible !== false);
+        const sel = visibleRugs.find((r) => r.id === effectiveAreaRugLayout.selectedRugId) ?? visibleRugs[0];
+        let nextRugHover: { type: 'move' | 'resize' | 'rotate' | 'quad'; index?: number } | null = null;
+        if (sel && !sel.locked) {
+          const handles = getRugCanvasHandlePositions(
+            sel,
+            studio.perspectiveQuad,
+            studio.roomWidthM,
+            studio.roomLengthM,
+            activeLayer.perspectiveDepth,
+            zoom,
+          );
+          const hitRadius = 24 / Math.max(0.5, zoom);
+          if (handles) {
+            if (Math.hypot(scenePt.x - handles.rotateKnob.x, scenePt.y - handles.rotateKnob.y) <= hitRadius) {
+              nextRugHover = { type: 'rotate' };
+            } else {
+              const isFree = sel.perspectiveMode === 'free_quad';
+              const h = handles.resizeHandles.find(
+                (item) => (!isFree || item.kind === 'corner') && Math.hypot(scenePt.x - item.point.x, scenePt.y - item.point.y) <= hitRadius,
+              );
+              if (h) {
+                nextRugHover = { type: isFree ? 'quad' : 'resize', index: h.index };
+              }
+            }
+          }
+        }
+        setRugHoveredHandle(nextRugHover);
+      } else {
+        if (hoveredHandle) setHoveredHandle(null);
+        if (rugHoveredHandle) setRugHoveredHandle(null);
       }
       return;
     }
@@ -552,6 +777,131 @@ export function StudioPage({ store }: StudioPageProps) {
         ...prev,
         props: prev.props.map((p) => (p.id === drag.id ? { ...p, scale: nextScale } : p)),
       }));
+    } else if (drag.kind === 'rugMove') {
+      const mPt = scenePointToFloorMeters(
+        scenePt,
+        studioRef.current.perspectiveQuad,
+        studioRef.current.roomWidthM,
+        studioRef.current.roomLengthM,
+        activeLayer.perspectiveDepth,
+      );
+      if (!mPt) return;
+      const W = Math.max(0.5, studioRef.current.roomWidthM);
+      const L = Math.max(0.5, studioRef.current.roomLengthM);
+      let nx = Math.max(-0.25, Math.min(1.25, mPt.x / W + drag.offsetXNorm));
+      let ny = Math.max(-0.25, Math.min(1.25, mPt.y / L + drag.offsetYNorm));
+      if (Math.abs(nx - 0.5) < 0.015) nx = 0.5;
+      if (Math.abs(ny - 0.5) < 0.015) ny = 0.5;
+      handleUpdateAreaRugLayout(
+        (prev) => ({
+          ...prev,
+          rugs: prev.rugs.map((r) => (r.id === drag.rugId ? { ...r, centerXNorm: nx, centerYNorm: ny } : r)),
+        }),
+        false,
+      );
+    } else if (drag.kind === 'rugRotate') {
+      const currAngle = (Math.atan2(scenePt.y - drag.cy, scenePt.x - drag.cx) * 180) / Math.PI;
+      let nextRot = normalizeAngleDeg(drag.origRotationDeg + (currAngle - drag.startAngle));
+      if (e.shiftKey) {
+        nextRot = normalizeAngleDeg(Math.round(nextRot / 15) * 15);
+      }
+      handleUpdateAreaRugLayout(
+        (prev) => ({
+          ...prev,
+          rugs: prev.rugs.map((r) => (r.id === drag.rugId ? { ...r, rotationDeg: nextRot } : r)),
+        }),
+        false,
+      );
+    } else if (drag.kind === 'rugResize') {
+      const mPt = scenePointToFloorMeters(
+        scenePt,
+        studioRef.current.perspectiveQuad,
+        studioRef.current.roomWidthM,
+        studioRef.current.roomLengthM,
+        activeLayer.perspectiveDepth,
+      );
+      if (!mPt) return;
+      const dx = mPt.x - drag.centerM.x;
+      const dy = mPt.y - drag.centerM.y;
+      const rad = (-drag.rotationDeg * Math.PI) / 180;
+      const lx = dx * Math.cos(rad) - dy * Math.sin(rad);
+      const ly = dx * Math.sin(rad) + dy * Math.cos(rad);
+      const isSym = drag.shape === 'round' || drag.shape === 'square';
+      const aspect = drag.origLengthM > 0 ? drag.origWidthM / drag.origLengthM : 1;
+      let nextW = drag.origWidthM;
+      let nextL = drag.origLengthM;
+
+      if (drag.handleIndex === 4 || drag.handleIndex === 6) {
+        nextL = Math.max(0.2, Math.min(50, Math.abs(ly) * 2));
+        nextW = isSym ? nextL : drag.aspectLocked ? nextL * aspect : drag.origWidthM;
+      } else if (drag.handleIndex === 5 || drag.handleIndex === 7) {
+        nextW = Math.max(0.2, Math.min(50, Math.abs(lx) * 2));
+        nextL = isSym ? nextW : drag.aspectLocked ? nextW / aspect : drag.origLengthM;
+      } else {
+        const candW = Math.max(0.2, Math.min(50, Math.abs(lx) * 2));
+        const candL = Math.max(0.2, Math.min(50, Math.abs(ly) * 2));
+        if (isSym) {
+          const s = Math.max(candW, candL);
+          nextW = s;
+          nextL = s;
+        } else if (drag.aspectLocked) {
+          const scale = Math.max(candW / Math.max(0.2, drag.origWidthM), candL / Math.max(0.2, drag.origLengthM));
+          nextW = Math.max(0.2, Math.min(50, drag.origWidthM * scale));
+          nextL = Math.max(0.2, Math.min(50, drag.origLengthM * scale));
+        } else {
+          nextW = candW;
+          nextL = candL;
+        }
+      }
+      nextW = cleanGeom(nextW);
+      nextL = cleanGeom(nextL);
+      handleUpdateAreaRugLayout(
+        (prev) => ({
+          ...prev,
+          rugs: prev.rugs.map((r) => (r.id === drag.rugId ? { ...r, widthM: nextW, lengthM: nextL } : r)),
+        }),
+        false,
+      );
+    } else if (drag.kind === 'rugQuad') {
+      const mPt = scenePointToFloorMeters(
+        scenePt,
+        studioRef.current.perspectiveQuad,
+        studioRef.current.roomWidthM,
+        studioRef.current.roomLengthM,
+        activeLayer.perspectiveDepth,
+      );
+      if (!mPt) return;
+      const W = Math.max(0.5, studioRef.current.roomWidthM);
+      const L = Math.max(0.5, studioRef.current.roomLengthM);
+      const uv = { x: mPt.x / W, y: mPt.y / L };
+      const delta = {
+        x: Math.max(-0.5, Math.min(0.5, uv.x - drag.baseUv[drag.cornerIndex].x)),
+        y: Math.max(-0.5, Math.min(0.5, uv.y - drag.baseUv[drag.cornerIndex].y)),
+      };
+      handleUpdateAreaRugLayout(
+        (prev) => ({
+          ...prev,
+          rugs: prev.rugs.map((r) => {
+            if (r.id !== drag.rugId) return r;
+            const prevOff: [Point2D, Point2D, Point2D, Point2D] = r.perspectiveQuadOffset
+              ? [
+                  { ...r.perspectiveQuadOffset[0] },
+                  { ...r.perspectiveQuadOffset[1] },
+                  { ...r.perspectiveQuadOffset[2] },
+                  { ...r.perspectiveQuadOffset[3] },
+                ]
+              : [
+                  { x: 0, y: 0 },
+                  { x: 0, y: 0 },
+                  { x: 0, y: 0 },
+                  { x: 0, y: 0 },
+                ];
+            prevOff[drag.cornerIndex] = delta;
+            return { ...r, perspectiveQuadOffset: prevOff };
+          }),
+        }),
+        false,
+      );
     }
   };
 
@@ -568,7 +918,15 @@ export function StudioPage({ store }: StudioPageProps) {
         }
         geomChangedDuringDragRef.current = false;
         geometryWarnedRef.current = false;
-      } else if (kind === 'prop' || kind === 'propRotate' || kind === 'propScale') {
+      } else if (
+        kind === 'prop' ||
+        kind === 'propRotate' ||
+        kind === 'propScale' ||
+        kind === 'rugMove' ||
+        kind === 'rugRotate' ||
+        kind === 'rugResize' ||
+        kind === 'rugQuad'
+      ) {
         commitHistorySnapshot(studioRef.current);
       }
     }
@@ -671,10 +1029,45 @@ export function StudioPage({ store }: StudioPageProps) {
     pushToast('success', 'تم تطبيق قناع الحجب فوق السجاد.');
   };
 
+  const handleUpdateAreaRugLayout = useCallback(
+    (updater: (prev: AreaRugLayoutState) => AreaRugLayoutState, recordHistory = false) => {
+      updateStudio((prev) => {
+        const current = resolveEffectiveAreaRugLayout(prev);
+        const nextLayout = updater(current);
+        const targetKey =
+          prev.compareMode === 'two_models' || prev.compareMode === 'side_by_side'
+            ? (prev.activeSide === 'B' ? 'layerB' : 'layerA')
+            : 'layerA';
+        const sel =
+          nextLayout.rugs.find((r) => r.id === nextLayout.selectedRugId) ?? nextLayout.rugs[0];
+        const nextLayer =
+          sel && nextLayout.mode === 'single' && prev[targetKey].layingMode === 'center_rug'
+            ? {
+                ...prev[targetKey],
+                rugShape: sel.shape,
+                rugLengthM: sel.lengthM,
+                rugWidthM: sel.widthM,
+                rugPricingMode: sel.pricingMode,
+                rugPiecePrice: sel.piecePrice,
+              }
+            : prev[targetKey];
+        return {
+          ...prev,
+          [targetKey]: nextLayer,
+          areaRugLayout: nextLayout,
+        };
+      }, recordHistory);
+    },
+    [updateStudio],
+  );
+
   const handleApplyCatalog = async (item: CatalogItem) => {
     const texUrl = item.textureUrl || item.imageUrl;
     const baseLenCm = item.patternRepeatM > 0 ? Math.round(item.patternRepeatM * 100) : 120;
     const img = await loadImage(texUrl);
+    if (img) {
+      resourcesRef.current.rugImages?.set(texUrl, img);
+    }
     const naturalAspect =
       img && img.naturalWidth > 0 && img.naturalHeight > 0
         ? img.naturalWidth / img.naturalHeight
@@ -685,20 +1078,67 @@ export function StudioPage({ store }: StudioPageProps) {
       const targetKey = prev.compareMode === 'two_models' || prev.compareMode === 'side_by_side'
         ? (prev.activeSide === 'B' ? 'layerB' : 'layerA')
         : 'layerA';
+      const nextLaying =
+        item.flooringSystem === 'area_rug'
+          ? 'center_rug'
+          : prev[targetKey].layingMode === 'blank'
+            ? 'wall_to_wall'
+            : prev[targetKey].layingMode;
+
+      const updatedLayer: MaterialLayerConfig = {
+        ...prev[targetKey],
+        catalogItemId: item.id,
+        textureUrl: texUrl,
+        name: item.name,
+        tileSizeM: Number((baseLenCm / 100).toFixed(4)),
+        tileWidthM: Number((repeatWidthCm / 100).toFixed(4)),
+        repeatLengthCm: baseLenCm,
+        repeatWidthCm,
+        repeatAspectLocked: true,
+        layingMode: nextLaying,
+        ...(item.defaultRugLengthM ? { rugLengthM: item.defaultRugLengthM } : {}),
+        ...(item.defaultRugWidthM ? { rugWidthM: item.defaultRugWidthM } : {}),
+        ...(item.defaultRugShape ? { rugShape: item.defaultRugShape } : {}),
+        ...(item.pricingMode ? { rugPricingMode: item.pricingMode } : {}),
+        ...(item.piecePrice !== undefined ? { rugPiecePrice: item.piecePrice } : {}),
+      };
+
+      let nextAreaRugLayout = prev.areaRugLayout;
+      if (nextLaying === 'center_rug' && !prev.areaRugLayout?.legacyRepeatMode) {
+        const curLayout = resolveEffectiveAreaRugLayout({ ...prev, [targetKey]: updatedLayer });
+        const selId = curLayout.selectedRugId ?? curLayout.rugs[0]?.id;
+        const patchedRugs = curLayout.rugs.map((r, idx) => {
+          if (curLayout.mode === 'single' ? idx === 0 : r.id === selId) {
+            const nextL = item.defaultRugLengthM ?? r.lengthM;
+            const nextW = item.defaultRugWidthM ?? r.widthM;
+            const nextShape = item.defaultRugShape ?? r.shape;
+            const nextItem: StudioAreaRugItem = {
+              ...r,
+              catalogItemId: item.id,
+              textureUrl: texUrl,
+              name: item.name,
+              naturalWidthPx: img?.naturalWidth || r.naturalWidthPx,
+              naturalHeightPx: img?.naturalHeight || r.naturalHeightPx,
+              shape: nextShape,
+              lengthM: nextL,
+              widthM: nextShape === 'round' || nextShape === 'square' ? nextL : nextW,
+              pricingMode: item.pricingMode ?? r.pricingMode,
+              pricePerM2: item.pricePerM2,
+              piecePrice: item.piecePrice ?? r.piecePrice,
+            };
+            delete nextItem.rectifyQuad;
+            delete nextItem.cropMargins;
+            return nextItem;
+          }
+          return r;
+        });
+        nextAreaRugLayout = { ...curLayout, rugs: patchedRugs };
+      }
+
       return {
         ...prev,
-        [targetKey]: {
-          ...prev[targetKey],
-          catalogItemId: item.id,
-          textureUrl: texUrl,
-          name: item.name,
-          tileSizeM: Number((baseLenCm / 100).toFixed(4)),
-          tileWidthM: Number((repeatWidthCm / 100).toFixed(4)),
-          repeatLengthCm: baseLenCm,
-          repeatWidthCm,
-          repeatAspectLocked: true,
-          layingMode: prev[targetKey].layingMode === 'blank' ? 'wall_to_wall' : prev[targetKey].layingMode,
-        },
+        [targetKey]: updatedLayer,
+        ...(nextAreaRugLayout ? { areaRugLayout: nextAreaRugLayout } : {}),
       };
     }, true);
   };
@@ -722,23 +1162,103 @@ export function StudioPage({ store }: StudioPageProps) {
       const targetKey = prev.compareMode === 'two_models' || prev.compareMode === 'side_by_side'
         ? (prev.activeSide === 'B' ? 'layerB' : 'layerA')
         : 'layerA';
+      const nextLaying = prev[targetKey].layingMode === 'blank' ? 'wall_to_wall' : prev[targetKey].layingMode;
+      const updatedLayer: MaterialLayerConfig = {
+        ...prev[targetKey],
+        catalogItemId: null,
+        textureUrl: res.dataUrl!,
+        name: cleanName,
+        tileSizeM: Number((baseLenCm / 100).toFixed(4)),
+        tileWidthM: Number((repeatWidthCm / 100).toFixed(4)),
+        repeatLengthCm: baseLenCm,
+        repeatWidthCm,
+        repeatAspectLocked: true,
+        layingMode: nextLaying,
+      };
+
+      let nextAreaRugLayout = prev.areaRugLayout;
+      if (nextLaying === 'center_rug' && !prev.areaRugLayout?.legacyRepeatMode) {
+        const curLayout = resolveEffectiveAreaRugLayout({ ...prev, [targetKey]: updatedLayer });
+        const selId = curLayout.selectedRugId ?? curLayout.rugs[0]?.id;
+        const patchedRugs = curLayout.rugs.map((r, idx) => {
+          if (curLayout.mode === 'single' ? idx === 0 : r.id === selId) {
+            const nextL = r.lengthM || 3.0;
+            const nextW =
+              r.shape === 'round' || r.shape === 'square'
+                ? nextL
+                : r.aspectLocked
+                  ? cleanGeom(Math.max(0.2, nextL * naturalAspect))
+                  : r.widthM;
+            const nextItem: StudioAreaRugItem = {
+              ...r,
+              catalogItemId: null,
+              textureUrl: res.dataUrl!,
+              name: cleanName,
+              naturalWidthPx: res.width,
+              naturalHeightPx: res.height,
+              widthM: nextW,
+              lengthM: nextL,
+            };
+            delete nextItem.rectifyQuad;
+            delete nextItem.cropMargins;
+            return nextItem;
+          }
+          return r;
+        });
+        nextAreaRugLayout = { ...curLayout, rugs: patchedRugs };
+      }
+
       return {
         ...prev,
-        [targetKey]: {
-          ...prev[targetKey],
-          catalogItemId: null,
-          textureUrl: res.dataUrl!,
-          name: cleanName,
-          tileSizeM: Number((baseLenCm / 100).toFixed(4)),
-          tileWidthM: Number((repeatWidthCm / 100).toFixed(4)),
-          repeatLengthCm: baseLenCm,
-          repeatWidthCm,
-          repeatAspectLocked: true,
-          layingMode: prev[targetKey].layingMode === 'blank' ? 'wall_to_wall' : prev[targetKey].layingMode,
-        },
+        [targetKey]: updatedLayer,
+        ...(nextAreaRugLayout ? { areaRugLayout: nextAreaRugLayout } : {}),
       };
     }, true);
-    pushToast('success', `تم تحميل الخامة "${cleanName}" بنسبة أبعادها الطبيعية (${repeatWidthCm}×${baseLenCm} cm).`);
+
+    if (activeLayer.layingMode === 'center_rug' && !effectiveAreaRugLayout.legacyRepeatMode) {
+      setActiveTool('rug');
+      pushToast('success', `تم تحميل السجادة "${cleanName}" كقطعة كاملة دون تكرار مع الحفاظ على التناسب الطبيعي.`);
+    } else {
+      pushToast('success', `تم تحميل الخامة "${cleanName}" بنسبة أبعادها الطبيعية (${repeatWidthCm}×${baseLenCm} cm).`);
+    }
+  };
+
+  const handleUploadRugAltTexture = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const res = await validateAndReadImageFile(file);
+    if (!res.ok || !res.dataUrl) {
+      pushToast('error', res.error ?? 'تعذر قراءة صورة التصميم البديل.');
+      return;
+    }
+    const cleanName = file.name.replace(/\.[^.]+$/, '').slice(0, 28) || 'تصميم بديل B';
+    handleUpdateAreaRugLayout((prev) => {
+      const nextCfg = {
+        ...prev.hallConfig,
+        altCatalogItemId: null,
+        altTextureUrl: res.dataUrl!,
+        altName: cleanName,
+      };
+      const gen = generateHallRugLayout(
+        nextCfg,
+        {
+          roomShape: studioRef.current.roomShape,
+          roomLengthM: studioRef.current.roomLengthM,
+          roomWidthM: studioRef.current.roomWidthM,
+          cutLengthM: studioRef.current.cutLengthM,
+          cutWidthM: studioRef.current.cutWidthM,
+        },
+        activeLayer,
+        prev.rugs,
+      );
+      return {
+        ...prev,
+        hallConfig: nextCfg,
+        rugs: nextCfg.pattern === 'custom' ? prev.rugs : gen.rugs,
+      };
+    }, true);
+    pushToast('success', `تم تعيين التصميم البديل "${cleanName}" للتناوب في القاعة.`);
   };
 
   const handleUpdateLayer = (patch: Partial<MaterialLayerConfig>, recordHistory = false) => {
@@ -746,9 +1266,15 @@ export function StudioPage({ store }: StudioPageProps) {
       const targetKey = prev.compareMode === 'two_models' || prev.compareMode === 'side_by_side'
         ? (prev.activeSide === 'B' ? 'layerB' : 'layerA')
         : 'layerA';
+      const nextLayer = { ...prev[targetKey], ...patch };
+      let nextAreaRugLayout = prev.areaRugLayout;
+      if (patch.layingMode === 'center_rug' && !prev.areaRugLayout) {
+        nextAreaRugLayout = createInitialAreaRugLayout(nextLayer);
+      }
       return {
         ...prev,
-        [targetKey]: { ...prev[targetKey], ...patch },
+        [targetKey]: nextLayer,
+        ...(nextAreaRugLayout !== prev.areaRugLayout ? { areaRugLayout: nextAreaRugLayout } : {}),
       };
     }, recordHistory);
   };
@@ -924,6 +1450,7 @@ export function StudioPage({ store }: StudioPageProps) {
 
   const tools: { id: StudioTool; label: string; icon: typeof SlidersHorizontal }[] = [
     { id: 'split', label: 'المقارنة', icon: SlidersHorizontal },
+    ...(isNonLegacyAreaRug ? [{ id: 'rug' as StudioTool, label: 'السجادة', icon: Square }] : []),
     { id: 'pan', label: 'تحريك', icon: Move },
     { id: 'poly', label: 'حدود الأرضية', icon: Pentagon },
     { id: 'perspective', label: 'المنظور', icon: Grid },
@@ -941,6 +1468,12 @@ export function StudioPage({ store }: StudioPageProps) {
   const cursorClass =
     activeTool === 'pan'
       ? 'cursor-grab active:cursor-grabbing'
+      : activeTool === 'rug' && isNonLegacyAreaRug
+        ? rugHoveredHandle?.type === 'rotate'
+          ? 'cursor-crosshair'
+          : rugHoveredHandle?.type === 'resize' || rugHoveredHandle?.type === 'quad'
+            ? 'cursor-nwse-resize'
+            : 'cursor-move'
       : activeTool === 'split' && isSplitVisible
         ? 'cursor-ew-resize'
         : activeTool === 'poly' || activeTool === 'perspective'
@@ -1161,6 +1694,9 @@ export function StudioPage({ store }: StudioPageProps) {
                       ],
                       layerA: { ...prev.layerA, offsetX: 0, offsetY: 0, rotationDeg: 0, skewX: 0, qiblaAngleDeg: 0 },
                       layerB: { ...prev.layerB, offsetX: 0, offsetY: 0, rotationDeg: 0, skewX: 0, qiblaAngleDeg: 0 },
+                      ...(prev.areaRugLayout
+                        ? { areaRugLayout: createInitialAreaRugLayout(prev.layerA) }
+                        : {}),
                     }),
                     true,
                   );
@@ -1239,50 +1775,146 @@ export function StudioPage({ store }: StudioPageProps) {
             className={`relative w-full overflow-hidden rounded-xl border border-[var(--fp-border)] bg-[var(--fp-stage)] select-none touch-none ${
               isFullscreen
                 ? 'flex-1 min-h-0'
-                : 'aspect-[16/9] max-h-[38vh] lg:min-h-[260px] lg:max-h-[calc(100vh-235px)]'
+                : isNonLegacyAreaRug && effectiveAreaRugLayout.viewMode === 'side_by_side'
+                  ? 'min-h-[340px] lg:min-h-[380px] p-2'
+                  : 'aspect-[16/9] max-h-[38vh] lg:min-h-[260px] lg:max-h-[calc(100vh-235px)]'
             }`}
           >
-            <canvas
-              ref={canvasRef}
-              data-testid="studio-canvas"
-              onPointerDown={handlePointerDown}
-              onPointerMove={handlePointerMove}
-              onPointerUp={handlePointerUp}
-              onPointerCancel={handlePointerUp}
-              className={`block h-full w-full ${cursorClass}`}
-            />
-
-            {/* Screen-space split handle aligned 1:1 with canvas rect clipping */}
-            {isSplitVisible && (
-              <div
-                className="pointer-events-none absolute top-0 bottom-0 z-10 w-[2px] bg-[#F5C451] shadow-[0_0_12px_rgba(245,196,81,0.8)]"
-                style={{ left: `${studio.splitRatio * 100}%`, transform: 'translateX(-50%)' }}
-                data-testid="studio-split-line"
-              >
-                <div className="absolute top-1/2 left-1/2 grid h-8 w-8 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full bg-[#F5C451] text-[#080F1D] text-xs font-extrabold shadow-md">
-                  ⇄
+            {isNonLegacyAreaRug && effectiveAreaRugLayout.viewMode === 'blueprint_2d' ? (
+              <div className="h-full w-full" dir="rtl" data-testid="studio-blueprint-stage">
+                <RugBlueprint2DCanvas
+                  studio={studio}
+                  layout={effectiveAreaRugLayout}
+                  resources={{
+                    textureA: resourcesRef.current.textureA,
+                    textureB: resourcesRef.current.textureB,
+                    rugImages: resourcesRef.current.rugImages,
+                  }}
+                  onSelectRug={(rugId) =>
+                    handleUpdateAreaRugLayout((prev) => ({ ...prev, selectedRugId: rugId }), false)
+                  }
+                  onMoveRug={(rugId, cx, cy) =>
+                    handleUpdateAreaRugLayout(
+                      (prev) => ({
+                        ...prev,
+                        rugs: prev.rugs.map((r) =>
+                          r.id === rugId ? { ...r, centerXNorm: cx, centerYNorm: cy } : r,
+                        ),
+                      }),
+                      false,
+                    )
+                  }
+                  onToggleGrid={() =>
+                    handleUpdateAreaRugLayout(
+                      (prev) => ({ ...prev, showBlueprintGrid: !prev.showBlueprintGrid }),
+                      false,
+                    )
+                  }
+                  onToggleDimensions={() =>
+                    handleUpdateAreaRugLayout(
+                      (prev) => ({ ...prev, showBlueprintDimensions: !prev.showBlueprintDimensions }),
+                      false,
+                    )
+                  }
+                />
+              </div>
+            ) : isNonLegacyAreaRug && effectiveAreaRugLayout.viewMode === 'side_by_side' ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 h-full w-full min-w-0" data-testid="studio-side-by-side-stage">
+                <div className="relative aspect-[16/9] w-full min-w-0 overflow-hidden rounded-xl border border-white/10 bg-[#050B16]">
+                  <canvas
+                    ref={canvasRef}
+                    data-testid="studio-canvas"
+                    onPointerDown={handlePointerDown}
+                    onPointerMove={handlePointerMove}
+                    onPointerUp={handlePointerUp}
+                    onPointerCancel={handlePointerUp}
+                    className={`block h-full w-full ${cursorClass}`}
+                  />
+                </div>
+                <div className="h-full min-h-[260px] min-w-0 overflow-hidden" dir="rtl">
+                  <RugBlueprint2DCanvas
+                    studio={studio}
+                    layout={effectiveAreaRugLayout}
+                    resources={{
+                      textureA: resourcesRef.current.textureA,
+                      textureB: resourcesRef.current.textureB,
+                      rugImages: resourcesRef.current.rugImages,
+                    }}
+                    compact
+                    onSelectRug={(rugId) =>
+                      handleUpdateAreaRugLayout((prev) => ({ ...prev, selectedRugId: rugId }), false)
+                    }
+                    onMoveRug={(rugId, cx, cy) =>
+                      handleUpdateAreaRugLayout(
+                        (prev) => ({
+                          ...prev,
+                          rugs: prev.rugs.map((r) =>
+                            r.id === rugId ? { ...r, centerXNorm: cx, centerYNorm: cy } : r,
+                          ),
+                        }),
+                        false,
+                      )
+                    }
+                    onToggleGrid={() =>
+                      handleUpdateAreaRugLayout(
+                        (prev) => ({ ...prev, showBlueprintGrid: !prev.showBlueprintGrid }),
+                        false,
+                      )
+                    }
+                    onToggleDimensions={() =>
+                      handleUpdateAreaRugLayout(
+                        (prev) => ({ ...prev, showBlueprintDimensions: !prev.showBlueprintDimensions }),
+                        false,
+                      )
+                    }
+                  />
                 </div>
               </div>
-            )}
+            ) : (
+              <>
+                <canvas
+                  ref={canvasRef}
+                  data-testid="studio-canvas"
+                  onPointerDown={handlePointerDown}
+                  onPointerMove={handlePointerMove}
+                  onPointerUp={handlePointerUp}
+                  onPointerCancel={handlePointerUp}
+                  className={`block h-full w-full ${cursorClass}`}
+                />
 
-            {/* Minimal clean corner labels */}
-            <div className="pointer-events-none absolute top-2.5 left-2.5 z-10 rounded-md bg-[#080F1D]/80 px-2.5 py-1 text-[11px] font-semibold text-sky-300 backdrop-blur-sm">
-              {studio.compareMode === 'two_models' || studio.compareMode === 'side_by_side'
-                ? `B · ${studio.layerB.name}`
-                : studio.compareMode === 'single'
-                  ? `معاينة · ${studio.layerA.name}`
-                  : 'قبل التركيب'}
-            </div>
-            {studio.compareMode !== 'single' && (
-              <div className="pointer-events-none absolute top-2.5 right-2.5 z-10 rounded-md bg-[#080F1D]/80 px-2.5 py-1 text-[11px] font-semibold text-[#F5C451] backdrop-blur-sm">
-                {studio.compareMode === 'two_models' || studio.compareMode === 'side_by_side'
-                  ? `A · ${studio.layerA.name}`
-                  : `بعد · ${studio.layerA.name}`}
-              </div>
+                {/* Screen-space split handle aligned 1:1 with canvas rect clipping */}
+                {isSplitVisible && (
+                  <div
+                    className="pointer-events-none absolute top-0 bottom-0 z-10 w-[2px] bg-[#F5C451] shadow-[0_0_12px_rgba(245,196,81,0.8)]"
+                    style={{ left: `${studio.splitRatio * 100}%`, transform: 'translateX(-50%)' }}
+                    data-testid="studio-split-line"
+                  >
+                    <div className="absolute top-1/2 left-1/2 grid h-8 w-8 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full bg-[#F5C451] text-[#080F1D] text-xs font-extrabold shadow-md">
+                      ⇄
+                    </div>
+                  </div>
+                )}
+
+                {/* Minimal clean corner labels */}
+                <div className="pointer-events-none absolute top-2.5 left-2.5 z-10 rounded-md bg-[#080F1D]/80 px-2.5 py-1 text-[11px] font-semibold text-sky-300 backdrop-blur-sm">
+                  {studio.compareMode === 'two_models' || studio.compareMode === 'side_by_side'
+                    ? `B · ${studio.layerB.name}`
+                    : studio.compareMode === 'single'
+                      ? `معاينة · ${studio.layerA.name}`
+                      : 'قبل التركيب'}
+                </div>
+                {studio.compareMode !== 'single' && (
+                  <div className="pointer-events-none absolute top-2.5 right-2.5 z-10 rounded-md bg-[#080F1D]/80 px-2.5 py-1 text-[11px] font-semibold text-[#F5C451] backdrop-blur-sm">
+                    {studio.compareMode === 'two_models' || studio.compareMode === 'side_by_side'
+                      ? `A · ${studio.layerA.name}`
+                      : `بعد · ${studio.layerA.name}`}
+                  </div>
+                )}
+                <div className="pointer-events-none absolute top-11 left-2.5 z-10 rounded-md bg-[#080F1D]/80 px-2.5 py-1 text-[11px] font-semibold text-slate-100 backdrop-blur-sm font-num">
+                  {formatArea(currentNetArea)}
+                </div>
+              </>
             )}
-            <div className="pointer-events-none absolute top-11 left-2.5 z-10 rounded-md bg-[#080F1D]/80 px-2.5 py-1 text-[11px] font-semibold text-slate-100 backdrop-blur-sm font-num">
-              {formatArea(currentNetArea)}
-            </div>
             {isSceneLoading && (
               <div
                 data-testid="studio-scene-loading"
@@ -1476,6 +2108,11 @@ export function StudioPage({ store }: StudioPageProps) {
               catalog={catalog}
               furnitureAssets={SEED_FURNITURE}
               activeLayer={activeLayer}
+              areaRugLayout={effectiveAreaRugLayout}
+              onUpdateAreaRugLayout={handleUpdateAreaRugLayout}
+              onOpenRectifyModal={(rugId) => setRectifyModalRugId(rugId)}
+              onActivateRugTool={() => setActiveTool('rug')}
+              onUploadRugAltTexture={handleUploadRugAltTexture}
               onSelectScene={handleSelectScene}
               onUploadRoomImage={handleUploadRoomImage}
               onUploadMaskImage={handleUploadMaskImage}
@@ -1564,6 +2201,47 @@ export function StudioPage({ store }: StudioPageProps) {
               );
               setRepeatPreviewOpen(false);
               pushToast('success', 'تم تطبيق مقاس التكرار على المعاينة.');
+            }}
+          />
+        );
+      })()}
+
+      {(() => {
+        const rectifyTarget =
+          rectifyModalRugId
+            ? effectiveAreaRugLayout.rugs.find((r) => r.id === rectifyModalRugId) ?? null
+            : null;
+        return (
+          <RugRectifyModal
+            open={Boolean(rectifyTarget)}
+            title={rectifyTarget?.name ?? activeLayer.name}
+            imageUrl={rectifyTarget?.textureUrl ?? activeLayer.textureUrl}
+            initialQuad={rectifyTarget?.rectifyQuad}
+            initialCropMargins={rectifyTarget?.cropMargins}
+            onClose={() => setRectifyModalRugId(null)}
+            onApply={(quad, cropMargins: AreaRugCropMargins, aspectWOverH: number) => {
+              if (!rectifyTarget) return;
+              handleUpdateAreaRugLayout(
+                (prev) => ({
+                  ...prev,
+                  rugs: prev.rugs.map((r) => {
+                    if (r.id !== rectifyTarget.id) return r;
+                    const nextW =
+                      r.shape !== 'round' && r.shape !== 'square' && r.aspectLocked
+                        ? cleanGeom(Math.max(0.2, r.lengthM * aspectWOverH))
+                        : r.widthM;
+                    return {
+                      ...r,
+                      rectifyQuad: quad,
+                      cropMargins,
+                      widthM: nextW,
+                    };
+                  }),
+                }),
+                true,
+              );
+              setRectifyModalRugId(null);
+              pushToast('success', 'تمت تسوية منظور السجادة وقص الحواف بدقة دون تعديل الصورة الأصلية.');
             }}
           />
         );

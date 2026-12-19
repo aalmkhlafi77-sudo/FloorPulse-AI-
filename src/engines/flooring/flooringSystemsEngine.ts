@@ -33,9 +33,12 @@ export const RUG_FINISHING_LABELS: Record<RugFinishingType, string> = {
 };
 
 export const RUG_SHAPE_LABELS: Record<AreaRugShape, string> = {
-  rect: 'مستطيل / مربع',
+  rect: 'مستطيل',
+  square: 'مربع',
   round: 'دائري',
   oval: 'بيضاوي',
+  runner: 'مشاية ممر',
+  free_alpha: 'حر (شفاف PNG)',
 };
 
 export const MOSQUE_ROW_WIDTHS = [1.2, 1.25, 1.3] as const;
@@ -118,6 +121,9 @@ export interface AreaRugPieceSummary {
   totalAreaM2: number;
   unitPerimeterM: number;
   totalPerimeterM: number;
+  pricingMode: 'per_m2' | 'per_piece';
+  unitMaterialCost: number;
+  totalMaterialCost: number;
 }
 
 export interface AreaRugSystemSummary {
@@ -130,6 +136,10 @@ export interface AreaRugSystemSummary {
   totalPerimeterM: number;
   finishingType: RugFinishingType;
   finishingCost: number;
+  totalMaterialCostOverride?: number;
+  referenceRoomAreaM2?: number;
+  coveredUnionAreaM2?: number;
+  coveragePct?: number;
   warnings: string[];
 }
 
@@ -160,6 +170,9 @@ export function roomEffectiveNetArea(room: RoomInput, system: FlooringSystem): n
       const b = room.widthM / 2;
       return cleanGeom(Math.PI * a * b * qty);
     }
+    if (shape === 'square') {
+      return cleanGeom(room.lengthM * room.lengthM * qty);
+    }
     return cleanGeom(base * qty);
   }
   if (system === 'mosque') {
@@ -182,6 +195,9 @@ export function rugPiecePerimeterM(lengthM: number, widthM: number, shape: AreaR
     const denom = Math.pow(a + b, 2) || 1;
     const h = Math.pow(a - b, 2) / denom;
     return cleanGeom(Math.PI * (a + b) * (1 + (3 * h) / (10 + Math.sqrt(4 - 3 * h))));
+  }
+  if (shape === 'square') {
+    return cleanGeom(4 * lengthM);
   }
   return cleanGeom(2 * (lengthM + widthM));
 }
@@ -576,11 +592,19 @@ export function calculateAreaRugSystem(rooms: RoomInput[], config: ProjectConfig
   const finishingRate = isFiniteNonNegative(rawFinishingRate) ? rawFinishingRate : 0;
 
   let hasNonRectShape = false;
+  let usesPieceOrRoomPricing = false;
+  let referenceRoomAreaM2 = 0;
+  let hasReferenceRoom = false;
+  let coveredUnionSum = 0;
+  let hasUnionCoverage = false;
 
   const pieces: AreaRugPieceSummary[] = rooms.map((r) => {
     const roomErrors: string[] = [];
     const shape: AreaRugShape = r.rugShape ?? 'rect';
-    const dimCheck = validateRoomInput(r);
+    const pricingMode: 'per_m2' | 'per_piece' = r.pricingMode === 'per_piece' ? 'per_piece' : 'per_m2';
+    const normalizedRoom =
+      shape === 'round' || shape === 'square' ? { ...r, widthM: r.lengthM } : r;
+    const dimCheck = validateRoomInput(normalizedRoom);
     if (!dimCheck.ok) {
       const msg = `القطعة "${r.name}": ${dimCheck.error ?? 'أبعاد غير صالحة.'}`;
       roomErrors.push(msg);
@@ -612,6 +636,18 @@ export function calculateAreaRugSystem(rooms: RoomInput[], config: ProjectConfig
       });
     }
 
+    if (pricingMode === 'per_piece' && r.piecePrice !== undefined && !isFiniteNonNegative(r.piecePrice)) {
+      const msg = `القطعة "${r.name}": سعر القطعة يجب أن يكون رقماً غير سالب.`;
+      roomErrors.push(msg);
+      fieldErrors.push({
+        roomId: r.id,
+        roomName: r.name,
+        fields: ['piecePrice'],
+        message: msg,
+        fixHint: 'أدخل سعراً صالحاً للقطعة الواحدة.',
+      });
+    }
+
     if (roomErrors.length > 0) {
       errors.push(...roomErrors);
       return {
@@ -625,11 +661,23 @@ export function calculateAreaRugSystem(rooms: RoomInput[], config: ProjectConfig
         totalAreaM2: 0,
         unitPerimeterM: 0,
         totalPerimeterM: 0,
+        pricingMode,
+        unitMaterialCost: 0,
+        totalMaterialCost: 0,
       };
     }
 
-    if (shape === 'round' || shape === 'oval') {
+    if (shape === 'round' || shape === 'oval' || shape === 'free_alpha') {
       hasNonRectShape = true;
+    }
+
+    if (r.referenceRoomAreaM2 && r.referenceRoomAreaM2 > 0) {
+      hasReferenceRoom = true;
+      referenceRoomAreaM2 = Math.max(referenceRoomAreaM2, r.referenceRoomAreaM2);
+    }
+    if (r.coveredUnionAreaM2 !== undefined && r.coveredUnionAreaM2 >= 0) {
+      hasUnionCoverage = true;
+      coveredUnionSum += r.coveredUnionAreaM2;
     }
 
     const quantity = rawQty;
@@ -638,8 +686,25 @@ export function calculateAreaRugSystem(rooms: RoomInput[], config: ProjectConfig
         ? cleanGeom(Math.PI * Math.pow(r.lengthM / 2, 2))
         : shape === 'oval'
           ? cleanGeom(Math.PI * (r.lengthM / 2) * (r.widthM / 2))
-          : roomNetArea(r);
-    const unitPerim = rugPiecePerimeterM(r.lengthM, shape === 'round' ? r.lengthM : r.widthM, shape);
+          : shape === 'square'
+            ? cleanGeom(r.lengthM * r.lengthM)
+            : roomNetArea(normalizedRoom);
+    const totalArea = cleanGeom(unitArea * quantity);
+    const unitPerim = rugPiecePerimeterM(
+      r.lengthM,
+      shape === 'round' || shape === 'square' ? r.lengthM : r.widthM,
+      shape,
+    );
+
+    if (pricingMode === 'per_piece' || r.materialPricePerM2 !== undefined) {
+      usesPieceOrRoomPricing = true;
+    }
+    const unitMaterialCost =
+      pricingMode === 'per_piece'
+        ? roundCurrency(Math.max(0, r.piecePrice ?? 0))
+        : roundCurrency(unitArea * Math.max(0, r.materialPricePerM2 ?? config.materialPricePerM2));
+    const totalMaterialCost = roundCurrency(unitMaterialCost * quantity);
+
     return {
       roomId: r.id,
       roomName: r.name,
@@ -648,9 +713,12 @@ export function calculateAreaRugSystem(rooms: RoomInput[], config: ProjectConfig
       shape,
       quantity,
       unitAreaM2: unitArea,
-      totalAreaM2: cleanGeom(unitArea * quantity),
+      totalAreaM2: totalArea,
       unitPerimeterM: unitPerim,
       totalPerimeterM: cleanGeom(unitPerim * quantity),
+      pricingMode,
+      unitMaterialCost,
+      totalMaterialCost,
     };
   });
 
@@ -665,6 +733,19 @@ export function calculateAreaRugSystem(rooms: RoomInput[], config: ProjectConfig
   const totalPerimeterM = cleanGeom(pieces.reduce((s, p) => s + p.totalPerimeterM, 0));
   const finishingCost =
     errors.length > 0 || finishingType === 'none' ? 0 : roundCurrency(totalPerimeterM * finishingRate);
+  const totalMaterialCostOverride =
+    usesPieceOrRoomPricing && errors.length === 0
+      ? roundCurrency(pieces.reduce((s, p) => s + p.totalMaterialCost, 0))
+      : undefined;
+
+  const finalRefRoom = hasReferenceRoom ? cleanGeom(referenceRoomAreaM2) : undefined;
+  const finalCoveredUnion = hasUnionCoverage
+    ? cleanGeom(finalRefRoom ? Math.min(finalRefRoom, coveredUnionSum) : coveredUnionSum)
+    : undefined;
+  const finalCoveragePct =
+    finalRefRoom && finalRefRoom > 0 && finalCoveredUnion !== undefined
+      ? round2(Math.min(100, (finalCoveredUnion / finalRefRoom) * 100))
+      : undefined;
 
   return {
     isValid: errors.length === 0 && pieces.every((p) => p.isValid),
@@ -676,6 +757,10 @@ export function calculateAreaRugSystem(rooms: RoomInput[], config: ProjectConfig
     totalPerimeterM,
     finishingType,
     finishingCost,
+    ...(totalMaterialCostOverride !== undefined ? { totalMaterialCostOverride } : {}),
+    ...(finalRefRoom !== undefined ? { referenceRoomAreaM2: finalRefRoom } : {}),
+    ...(finalCoveredUnion !== undefined ? { coveredUnionAreaM2: finalCoveredUnion } : {}),
+    ...(finalCoveragePct !== undefined ? { coveragePct: finalCoveragePct } : {}),
     warnings,
   };
 }

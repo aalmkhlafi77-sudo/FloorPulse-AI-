@@ -1,12 +1,53 @@
-import { StudioHistorySnapshot, StudioState } from '../../types';
+import { AreaRugLayoutState, StudioHistorySnapshot, StudioState } from '../../types';
 
 export const MAX_STUDIO_HISTORY = 35;
 
+function cloneAreaRugLayout(layout?: AreaRugLayoutState): AreaRugLayoutState | undefined {
+  if (!layout) return undefined;
+  return {
+    ...layout,
+    rugs: layout.rugs.map((r) => ({
+      ...r,
+      ...(r.rectifyQuad
+        ? {
+            rectifyQuad: [
+              { ...r.rectifyQuad[0] },
+              { ...r.rectifyQuad[1] },
+              { ...r.rectifyQuad[2] },
+              { ...r.rectifyQuad[3] },
+            ] as [typeof r.rectifyQuad[0], typeof r.rectifyQuad[1], typeof r.rectifyQuad[2], typeof r.rectifyQuad[3]],
+          }
+        : {}),
+      ...(r.cropMargins ? { cropMargins: { ...r.cropMargins } } : {}),
+      ...(r.perspectiveQuadOffset
+        ? {
+            perspectiveQuadOffset: [
+              { ...r.perspectiveQuadOffset[0] },
+              { ...r.perspectiveQuadOffset[1] },
+              { ...r.perspectiveQuadOffset[2] },
+              { ...r.perspectiveQuadOffset[3] },
+            ] as [
+              typeof r.perspectiveQuadOffset[0],
+              typeof r.perspectiveQuadOffset[1],
+              typeof r.perspectiveQuadOffset[2],
+              typeof r.perspectiveQuadOffset[3],
+            ],
+          }
+        : {}),
+    })),
+    hallConfig: {
+      ...layout.hallConfig,
+      exclusionZones: layout.hallConfig.exclusionZones.map((z) => ({ ...z })),
+    },
+  };
+}
+
 /**
  * Captures a complete, self-contained Studio undo/redo snapshot including
- * room dimensions, shape, comparison mode, geometry, material layers, and props.
+ * room dimensions, shape, comparison mode, geometry, material layers, areaRugLayout, and props.
  */
 export function cloneStudioSnapshot(s: StudioState): StudioHistorySnapshot {
+  const clonedLayout = cloneAreaRugLayout(s.areaRugLayout);
   return {
     sceneId: s.sceneId,
     ...(s.customSceneName !== undefined ? { customSceneName: s.customSceneName } : {}),
@@ -27,11 +68,13 @@ export function cloneStudioSnapshot(s: StudioState): StudioHistorySnapshot {
     activeSide: s.activeSide,
     layerA: { ...s.layerA },
     layerB: { ...s.layerB },
+    ...(clonedLayout ? { areaRugLayout: clonedLayout } : {}),
     props: s.props.map((p) => ({ ...p })),
   };
 }
 
 export function applyStudioSnapshot(prev: StudioState, snap: StudioHistorySnapshot): StudioState {
+  const restoredLayout = cloneAreaRugLayout(snap.areaRugLayout);
   const next: StudioState = {
     ...prev,
     sceneId: snap.sceneId,
@@ -59,6 +102,12 @@ export function applyStudioSnapshot(prev: StudioState, snap: StudioHistorySnapsh
         : null,
     updatedAt: new Date().toISOString(),
   };
+
+  if (restoredLayout) {
+    next.areaRugLayout = restoredLayout;
+  } else {
+    delete next.areaRugLayout;
+  }
 
   if (snap.customSceneName !== undefined) {
     next.customSceneName = snap.customSceneName;

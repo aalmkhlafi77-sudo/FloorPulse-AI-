@@ -1,9 +1,10 @@
 import { ChangeEvent, FormEvent, useMemo, useState } from 'react';
 import { Plus, Search, Trash2, Pencil, Sparkles, Ruler, X } from 'lucide-react';
 import { FloorPulseStore } from '../hooks/useFloorPulseStore';
-import { CatalogItem, FlooringSystem, MaterialCategory, PileDirection, TilePattern } from '../types';
+import { AreaRugShape, CatalogItem, FlooringSystem, MaterialCategory, PileDirection, RugPricingMode, TilePattern } from '../types';
 import { parseStrictNumber, isFiniteNonNegative, isFinitePositive } from '../engines/cutting/cuttingEngine';
-import { FLOORING_SYSTEM_LABELS, MOSQUE_ROW_WIDTHS, TILE_PATTERN_LABELS } from '../engines/flooring/flooringSystemsEngine';
+import { FLOORING_SYSTEM_LABELS, MOSQUE_ROW_WIDTHS, RUG_SHAPE_LABELS, TILE_PATTERN_LABELS } from '../engines/flooring/flooringSystemsEngine';
+import { createDefaultAreaRugItem, createInitialAreaRugLayout } from '../engines/areaRug/rugPlacement';
 import { validateAndReadImageFile } from '../services/images/imageValidation';
 import { isAllowedImageSource } from '../services/images/imagePolicy';
 import { formatCurrency, formatNum, uid } from '../utils/format';
@@ -41,6 +42,11 @@ export function CatalogPage({ store }: CatalogPageProps) {
   const [defaultTilePattern, setDefaultTilePattern] = useState<TilePattern>('quarter_turn');
   const [defaultRowWidthM, setDefaultRowWidthM] = useState('1.25');
   const [defaultFinishingRatePerM, setDefaultFinishingRatePerM] = useState('18');
+  const [rugPricingMode, setRugPricingMode] = useState<RugPricingMode>('per_m2');
+  const [piecePrice, setPiecePrice] = useState('650');
+  const [defaultRugLengthM, setDefaultRugLengthM] = useState('3');
+  const [defaultRugWidthM, setDefaultRugWidthM] = useState('2');
+  const [defaultRugShape, setDefaultRugShape] = useState<AreaRugShape>('rect');
   const [specs, setSpecs] = useState('');
   const [imageUrl, setImageUrl] = useState('');
 
@@ -64,6 +70,11 @@ export function CatalogPage({ store }: CatalogPageProps) {
     setDefaultTilePattern('quarter_turn');
     setDefaultRowWidthM('1.25');
     setDefaultFinishingRatePerM('18');
+    setRugPricingMode('per_m2');
+    setPiecePrice('650');
+    setDefaultRugLengthM('3');
+    setDefaultRugWidthM('2');
+    setDefaultRugShape('rect');
     setSpecs('');
     setImageUrl('');
     setError(null);
@@ -117,6 +128,24 @@ export function CatalogPage({ store }: CatalogPageProps) {
     const bCov = parseStrictNumber(boxCoverageM2);
     const rW = parseStrictNumber(defaultRowWidthM) ?? 1.25;
     const fRate = parseStrictNumber(defaultFinishingRatePerM) ?? 18;
+    const pPrice = parseStrictNumber(piecePrice);
+    const dRugLen = parseStrictNumber(defaultRugLengthM);
+    const dRugWid = parseStrictNumber(defaultRugWidthM);
+
+    if (flooringSystem === 'area_rug') {
+      if (dRugLen === null || !isFinitePositive(dRugLen) || dRugLen < 0.2 || dRugLen > 50) {
+        setError('الطول الافتراضي لسجاد القطع يجب أن يكون بين 0.2 و 50 م.');
+        return;
+      }
+      if (dRugWid === null || !isFinitePositive(dRugWid) || dRugWid < 0.2 || dRugWid > 50) {
+        setError('العرض الافتراضي لسجاد القطع يجب أن يكون بين 0.2 و 50 م.');
+        return;
+      }
+      if (rugPricingMode === 'per_piece' && (pPrice === null || !isFiniteNonNegative(pPrice))) {
+        setError('سعر القطعة الواحدة يجب أن يكون رقماً صالحاً غير سالب.');
+        return;
+      }
+    }
 
     if (flooringSystem === 'tiles') {
       if (tw === null || tw < 5 || tw > 300 || tl === null || tl < 5 || tl > 300) {
@@ -154,7 +183,16 @@ export function CatalogPage({ store }: CatalogPageProps) {
         ? { tileWidthCm: tw ?? 50, tileLengthCm: tl ?? 50, piecesPerBox: ppb, boxCoverageM2: bCov ?? 5, defaultTilePattern }
         : {}),
       ...(flooringSystem === 'mosque' ? { defaultRowWidthM: rW } : {}),
-      ...(flooringSystem === 'area_rug' ? { defaultFinishingRatePerM: fRate } : {}),
+      ...(flooringSystem === 'area_rug'
+        ? {
+            defaultFinishingRatePerM: fRate,
+            pricingMode: rugPricingMode,
+            ...(rugPricingMode === 'per_piece' ? { piecePrice: pPrice ?? 0 } : {}),
+            defaultRugLengthM: dRugLen ?? 3,
+            defaultRugWidthM: defaultRugShape === 'round' || defaultRugShape === 'square' ? (dRugLen ?? 3) : (dRugWid ?? 2),
+            defaultRugShape,
+          }
+        : {}),
       specs: specs.trim(),
       imageUrl: imageUrl || '/assets/textures/beige-loop-carpet.jpg',
       textureUrl: imageUrl || '/assets/textures/beige-loop-carpet.jpg',
@@ -192,6 +230,11 @@ export function CatalogPage({ store }: CatalogPageProps) {
     setDefaultTilePattern(item.defaultTilePattern ?? 'quarter_turn');
     setDefaultRowWidthM(String(item.defaultRowWidthM ?? 1.25));
     setDefaultFinishingRatePerM(String(item.defaultFinishingRatePerM ?? 18));
+    setRugPricingMode(item.pricingMode ?? 'per_m2');
+    setPiecePrice(String(item.piecePrice ?? 650));
+    setDefaultRugLengthM(String(item.defaultRugLengthM ?? 3));
+    setDefaultRugWidthM(String(item.defaultRugWidthM ?? 2));
+    setDefaultRugShape(item.defaultRugShape ?? 'rect');
     setSpecs(item.specs);
     setImageUrl(item.imageUrl);
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -214,18 +257,66 @@ export function CatalogPage({ store }: CatalogPageProps) {
           (prev.compareMode === 'two_models' || prev.compareMode === 'side_by_side') && prev.activeSide === 'B'
             ? 'layerB'
             : 'layerA';
+        const nextTex = item.textureUrl || item.imageUrl;
+        const shouldForceMode = sys === 'area_rug' || prev[targetKey].layingMode === 'blank';
+        const updatedLayer = {
+          ...prev[targetKey],
+          catalogItemId: item.id,
+          textureUrl: nextTex,
+          name: item.name,
+          tileSizeM: item.patternRepeatM > 0 ? item.patternRepeatM : 1.2,
+          layingMode: shouldForceMode ? nextMode : prev[targetKey].layingMode,
+          ...(item.defaultTilePattern ? { tilePattern: item.defaultTilePattern } : {}),
+          ...(item.defaultRowWidthM ? { mosqueRowWidthM: item.defaultRowWidthM } : {}),
+          ...(sys === 'area_rug'
+            ? {
+                rugShape: item.defaultRugShape ?? prev[targetKey].rugShape ?? 'rect',
+                rugLengthM: item.defaultRugLengthM ?? prev[targetKey].rugLengthM ?? 3.0,
+                rugWidthM: item.defaultRugWidthM ?? prev[targetKey].rugWidthM ?? 2.0,
+                rugPricingMode: item.pricingMode ?? 'per_m2',
+                rugPiecePrice: item.piecePrice,
+              }
+            : {}),
+        };
+
+        let nextAreaRugLayout = prev.areaRugLayout;
+        if (updatedLayer.layingMode === 'center_rug') {
+          const baseLayout = prev.areaRugLayout ?? createInitialAreaRugLayout(updatedLayer);
+          const selId = baseLayout.selectedRugId ?? baseLayout.rugs[0]?.id;
+          const nextRugs =
+            baseLayout.rugs.length > 0
+              ? baseLayout.rugs.map((r) =>
+                  r.id === selId
+                    ? {
+                        ...r,
+                        catalogItemId: item.id,
+                        name: item.name,
+                        textureUrl: nextTex,
+                        shape: item.defaultRugShape ?? r.shape,
+                        lengthM: item.defaultRugLengthM ?? r.lengthM,
+                        widthM:
+                          (item.defaultRugShape ?? r.shape) === 'round' || (item.defaultRugShape ?? r.shape) === 'square'
+                            ? (item.defaultRugLengthM ?? r.lengthM)
+                            : (item.defaultRugWidthM ?? r.widthM),
+                        pricingMode: item.pricingMode ?? r.pricingMode ?? 'per_m2',
+                        pricePerM2: item.pricePerM2,
+                        piecePrice: item.piecePrice,
+                      }
+                    : r,
+                )
+              : [createDefaultAreaRugItem(updatedLayer, { id: 'rug-primary-1' })];
+          nextAreaRugLayout = {
+            ...baseLayout,
+            legacyRepeatMode: false,
+            rugs: nextRugs,
+            selectedRugId: nextRugs[0]?.id ?? selId ?? null,
+          };
+        }
+
         return {
           ...prev,
-          [targetKey]: {
-            ...prev[targetKey],
-            catalogItemId: item.id,
-            textureUrl: item.textureUrl || item.imageUrl,
-            name: item.name,
-            tileSizeM: item.patternRepeatM > 0 ? item.patternRepeatM : 1.2,
-            layingMode: prev[targetKey].layingMode === 'blank' ? nextMode : prev[targetKey].layingMode,
-            ...(item.defaultTilePattern ? { tilePattern: item.defaultTilePattern } : {}),
-            ...(item.defaultRowWidthM ? { mosqueRowWidthM: item.defaultRowWidthM } : {}),
-          },
+          [targetKey]: updatedLayer,
+          ...(nextAreaRugLayout ? { areaRugLayout: nextAreaRugLayout } : {}),
         };
       },
       true,
@@ -394,10 +485,63 @@ export function CatalogPage({ store }: CatalogPageProps) {
           )}
 
           {flooringSystem === 'area_rug' && (
-            <div className="grid grid-cols-2 gap-3 rounded-xl border border-[var(--fp-border)] bg-[var(--fp-surface-alt)] p-3 md:grid-cols-4">
+            <div className="grid grid-cols-2 gap-3 rounded-xl border border-[var(--fp-border)] bg-[var(--fp-surface-alt)] p-3 md:grid-cols-6">
+              <label className="space-y-1">
+                <span className="text-[11px] font-semibold text-[var(--fp-muted)]">طريقة التسعير</span>
+                <select
+                  value={rugPricingMode}
+                  onChange={(e) => setRugPricingMode(e.target.value as RugPricingMode)}
+                  className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2 py-1.5 text-xs"
+                >
+                  <option value="per_m2">بالمتر المربع (SAR/m²)</option>
+                  <option value="per_piece">بالقطعة الثابتة (SAR)</option>
+                </select>
+              </label>
+              {rugPricingMode === 'per_piece' && (
+                <label className="space-y-1">
+                  <span className="text-[11px] font-semibold text-[var(--fp-muted)]">سعر القطعة (SAR)</span>
+                  <EnglishNumberInput
+                    value={piecePrice}
+                    onValueChange={setPiecePrice}
+                    className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2 py-1.5 text-xs font-num"
+                  />
+                </label>
+              )}
+              <label className="space-y-1">
+                <span className="text-[11px] font-semibold text-[var(--fp-muted)]">الشكل الافتراضي</span>
+                <select
+                  value={defaultRugShape}
+                  onChange={(e) => setDefaultRugShape(e.target.value as AreaRugShape)}
+                  className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2 py-1.5 text-xs"
+                >
+                  {(Object.keys(RUG_SHAPE_LABELS) as AreaRugShape[]).map((sh) => (
+                    <option key={sh} value={sh}>{RUG_SHAPE_LABELS[sh]}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="space-y-1">
+                <span className="text-[11px] font-semibold text-[var(--fp-muted)]">الطول الافتراضي (m)</span>
+                <EnglishNumberInput
+                  value={defaultRugLengthM}
+                  onValueChange={setDefaultRugLengthM}
+                  className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2 py-1.5 text-xs font-num"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[11px] font-semibold text-[var(--fp-muted)]">العرض الافتراضي (m)</span>
+                <EnglishNumberInput
+                  value={defaultRugWidthM}
+                  onValueChange={setDefaultRugWidthM}
+                  className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2 py-1.5 text-xs font-num"
+                />
+              </label>
               <label className="space-y-1">
                 <span className="text-[11px] font-semibold text-[var(--fp-muted)]">سعر التشطيب (SAR/m)</span>
-                <EnglishNumberInput value={defaultFinishingRatePerM} onValueChange={setDefaultFinishingRatePerM} className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2 py-1.5 text-xs font-num" />
+                <EnglishNumberInput
+                  value={defaultFinishingRatePerM}
+                  onValueChange={setDefaultFinishingRatePerM}
+                  className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2 py-1.5 text-xs font-num"
+                />
               </label>
             </div>
           )}
@@ -472,9 +616,15 @@ export function CatalogPage({ store }: CatalogPageProps) {
                 </div>
 
                 <div className="flex items-center justify-between border-t border-[var(--fp-border)] pt-2 text-xs">
-                  <span className="font-num font-bold text-[var(--fp-gold)]">{formatCurrency(item.pricePerM2)}</span>
+                  <span className="font-num font-bold text-[var(--fp-gold)]">
+                    {item.flooringSystem === 'area_rug' && item.pricingMode === 'per_piece' && item.piecePrice !== undefined
+                      ? `${formatCurrency(item.piecePrice)} / قطعة`
+                      : formatCurrency(item.pricePerM2)}
+                  </span>
                   <span className="font-num text-[11px] text-[var(--fp-muted)]">
-                    {formatNum(item.rollWidthM, 1)}m × {formatNum(item.rollLengthM, 0)}m
+                    {item.flooringSystem === 'area_rug' && item.defaultRugWidthM && item.defaultRugLengthM
+                      ? `${formatNum(item.defaultRugWidthM, 2)}m × ${formatNum(item.defaultRugLengthM, 2)}m`
+                      : `${formatNum(item.rollWidthM, 1)}m × ${formatNum(item.rollLengthM, 0)}m`}
                   </span>
                 </div>
 

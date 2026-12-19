@@ -266,7 +266,9 @@ function buildAreaRugUnits(
     const dimLabel =
       shape === 'round'
         ? `قطر ${room.lengthM} m (${shapeLabel})`
-        : `${room.lengthM} m × ${room.widthM} m (${shapeLabel})`;
+        : shape === 'square'
+          ? `${room.lengthM} m × ${room.lengthM} m (${shapeLabel})`
+          : `${room.lengthM} m × ${room.widthM} m (${shapeLabel})`;
 
     if (groupIfHuge) {
       const pieceId = `${project.id}:${room.id}:RUG-BATCH-${pieceInfo.quantity}`;
@@ -540,7 +542,9 @@ export function calculateProjectUnified(project: ProjectRecord): ProjectCalculat
     cuttingSummary.materialGroups &&
     cuttingSummary.materialGroups.length > 0
       ? roundCurrency(cuttingSummary.materialGroups.reduce((sum, g) => sum + g.materialCost, 0))
-      : undefined;
+      : system === 'area_rug' && areaRugSummary.totalMaterialCostOverride !== undefined
+        ? areaRugSummary.totalMaterialCostOverride
+        : undefined;
 
   const pricing = hasBlockingError
     ? {
@@ -639,6 +643,11 @@ export function buildProjectQuoteMessage(
       `عدد القطع: ${calc.areaRugSummary.totalPieces} قطعة`,
       `محيط التشطيب: ${formatNum(calc.areaRugSummary.totalPerimeterM)} م (${RUG_FINISHING_LABELS[calc.areaRugSummary.finishingType]})`,
     );
+    if (calc.areaRugSummary.referenceRoomAreaM2 && calc.areaRugSummary.coveredUnionAreaM2 !== undefined) {
+      lines.push(
+        `المساحة المغطاة بالغرفة: ${formatNum(calc.areaRugSummary.coveredUnionAreaM2)} / ${formatNum(calc.areaRugSummary.referenceRoomAreaM2)} m² (${formatNum(calc.areaRugSummary.coveragePct ?? 0, 1)}%)`,
+      );
+    }
   } else {
     lines.push(
       `الكمية المطلوبة (شاملة الهدر): ${formatNum(calc.effectiveAreas.orderedAreaM2)} m² (${calc.cuttingSummary.totalRollsNeeded} رول)`,

@@ -44,6 +44,7 @@ import {
   RoomInput,
   RoomShape,
   RugFinishingType,
+  RugPricingMode,
   TilePattern,
 } from '../types';
 import {
@@ -87,6 +88,8 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
   const [colArea, setColArea] = useState('0.36');
   const [rugShape, setRugShape] = useState<AreaRugShape>('rect');
   const [rugQty, setRugQty] = useState('1');
+  const [rugPricingMode, setRugPricingMode] = useState<RugPricingMode>('per_m2');
+  const [rugPiecePrice, setRugPiecePrice] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [configError, setConfigError] = useState<string | null>(null);
   const [diagnosticPreview, setDiagnosticPreview] = useState(false);
@@ -220,6 +223,8 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
     setColArea('0.36');
     setRugShape('rect');
     setRugQty('1');
+    setRugPricingMode('per_m2');
+    setRugPiecePrice('');
     setFormError(null);
   };
 
@@ -257,6 +262,8 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
     setColArea(String(r.columnAreaM2 ?? 0.36));
     setRugShape(r.rugShape ?? 'rect');
     setRugQty(String(r.quantity ?? 1));
+    setRugPricingMode(r.pricingMode ?? 'per_m2');
+    setRugPiecePrice(r.piecePrice !== undefined ? String(r.piecePrice) : '');
     setFormError(null);
   };
 
@@ -277,7 +284,8 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
       return;
     }
 
-    const effectiveWidth = system === 'area_rug' && rugShape === 'round' ? len : wid;
+    const effectiveWidth =
+      system === 'area_rug' && (rugShape === 'round' || rugShape === 'square') ? len : wid;
     const effectiveShape: RoomShape = system === 'area_rug' ? 'rect' : roomShape;
     const check = validateRoomInput({
       name: roomName,
@@ -323,6 +331,7 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
     }
 
     let validQty: number | undefined;
+    let validPiecePrice: number | undefined;
     if (system === 'area_rug') {
       const parsedQty = parseStrictNumber(rugQty);
       if (parsedQty === null || !Number.isInteger(parsedQty) || parsedQty < 1 || parsedQty > 10000) {
@@ -330,6 +339,14 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
         return;
       }
       validQty = parsedQty;
+      if (rugPricingMode === 'per_piece') {
+        const parsedPiecePrice = parseStrictNumber(rugPiecePrice);
+        if (parsedPiecePrice === null || !Number.isFinite(parsedPiecePrice) || parsedPiecePrice < 0) {
+          setFormError('رفض الإدخال: سعر القطعة يجب أن يكون رقماً صالحاً غير سالب.');
+          return;
+        }
+        validPiecePrice = parsedPiecePrice;
+      }
     }
 
     let customPrice: number | undefined;
@@ -417,6 +434,8 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
       columnAreaM2: validColArea,
       rugShape: system === 'area_rug' ? rugShape : undefined,
       quantity: validQty,
+      pricingMode: system === 'area_rug' ? rugPricingMode : undefined,
+      piecePrice: system === 'area_rug' && rugPricingMode === 'per_piece' ? validPiecePrice : undefined,
       status: editingRoomId
         ? (activeProject.rooms.find((x) => x.id === editingRoomId)?.status ?? 'قيد الانتظار')
         : 'قيد الانتظار',
@@ -1009,7 +1028,11 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
 
             <label className="space-y-1">
               <span className="text-[11px] font-semibold text-[var(--fp-muted)]">
-                {system === 'area_rug' && rugShape === 'round' ? 'القطر (m)' : 'الطول الكلي (m)'}
+                {system === 'area_rug' && rugShape === 'round'
+                  ? 'القطر (m)'
+                  : system === 'area_rug' && rugShape === 'square'
+                    ? 'طول الضلع (m)'
+                    : 'الطول الكلي (m)'}
               </span>
               <EnglishNumberInput
                 value={roomLen}
@@ -1019,7 +1042,7 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
               />
             </label>
 
-            {!(system === 'area_rug' && rugShape === 'round') && (
+            {!(system === 'area_rug' && (rugShape === 'round' || rugShape === 'square')) && (
               <label className="space-y-1">
                 <span className="text-[11px] font-semibold text-[var(--fp-muted)]">العرض الكلي (m)</span>
                 <EnglishNumberInput
@@ -1078,6 +1101,33 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
                   className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num"
                 />
               </label>
+            </div>
+          )}
+
+          {system === 'area_rug' && (
+            <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+              <label className="space-y-1">
+                <span className="text-[11px] font-semibold text-[var(--fp-muted)]">تسعير القطعة</span>
+                <select
+                  value={rugPricingMode}
+                  onChange={(e) => setRugPricingMode(e.target.value as RugPricingMode)}
+                  className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs"
+                >
+                  <option value="per_m2">بالمتر المربع (SAR/m²)</option>
+                  <option value="per_piece">سعر ثابت للقطعة (SAR)</option>
+                </select>
+              </label>
+              {rugPricingMode === 'per_piece' && (
+                <label className="space-y-1">
+                  <span className="text-[11px] font-semibold text-[var(--fp-muted)]">سعر القطعة الواحدة (SAR)</span>
+                  <EnglishNumberInput
+                    value={rugPiecePrice}
+                    onValueChange={setRugPiecePrice}
+                    placeholder="650"
+                    className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-2 text-xs font-num"
+                  />
+                </label>
+              )}
             </div>
           )}
 
@@ -1291,10 +1341,14 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
                     <tr key={r.id} className={`hover:bg-slate-500/5 ${editingRoomId === r.id ? 'bg-amber-500/10' : ''}`}>
                       <td className="px-4 py-2.5 font-bold">
                         {r.name}
-                        {(r.materialName || r.materialPricePerM2 !== undefined || r.lotNumber) && (
+                        {(r.materialName || r.materialPricePerM2 !== undefined || r.lotNumber || r.pricingMode === 'per_piece') && (
                           <div className="text-[10px] font-normal text-[var(--fp-muted)]">
                             {r.materialName || 'خامة مخصصة'}
-                            {r.materialPricePerM2 !== undefined ? ` · ${formatNum(r.materialPricePerM2, 2)} SAR/m²` : ''}
+                            {r.pricingMode === 'per_piece' && r.piecePrice !== undefined
+                              ? ` · ${formatNum(r.piecePrice, 2)} SAR/قطعة`
+                              : r.materialPricePerM2 !== undefined
+                                ? ` · ${formatNum(r.materialPricePerM2, 2)} SAR/m²`
+                                : ''}
                             {r.lotNumber ? ` · LOT ${r.lotNumber}` : ''}
                           </div>
                         )}
@@ -1510,6 +1564,17 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
                 <div className="mt-1 font-num text-base font-bold">{formatCurrency(rugSummary.finishingCost)}</div>
                 <div className="mt-0.5 text-[10px] text-[var(--fp-muted)]">{RUG_FINISHING_LABELS[rugSummary.finishingType]}</div>
               </div>
+              {rugSummary.referenceRoomAreaM2 && rugSummary.coveredUnionAreaM2 !== undefined && (
+                <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-3">
+                  <div className="text-[11px] text-[var(--fp-muted)]">تغطية الغرفة المرجعية</div>
+                  <div className="mt-1 font-num text-base font-bold text-emerald-300" data-testid="rug-room-coverage-kpi">
+                    {formatNum(rugSummary.coveredUnionAreaM2)} / {formatNum(rugSummary.referenceRoomAreaM2)} m²
+                  </div>
+                  <div className="mt-0.5 font-num text-[10px] text-[var(--fp-muted)]">
+                    تغطية {formatNum(rugSummary.coveragePct ?? 0, 1)}% · المتبقي {formatNum(Math.max(0, rugSummary.referenceRoomAreaM2 - rugSummary.coveredUnionAreaM2))} m²
+                  </div>
+                </div>
+              )}
             </>
           )}
 
