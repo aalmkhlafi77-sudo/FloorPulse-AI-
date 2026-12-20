@@ -12,8 +12,15 @@ import {
   CompareMode,
   FlooringSystem,
   GalleryCropRect,
+  GalleryCustomCamera,
+  GalleryDisplayMode,
+  GalleryFloorMode,
+  GalleryLabelMode,
+  GalleryLightingConfig,
   GalleryPatternOrientation,
+  GalleryQualityPreset,
   GalleryScaleMode,
+  GallerySideDecorPaletteMode,
   GalleryTemplate,
   HallLayoutPattern,
   LayingMode,
@@ -110,9 +117,19 @@ const VALID_RUG_FINISHINGS: RugFinishingType[] = ['none', 'overlock', 'binding',
 const VALID_COMPARE_MODES: CompareMode[] = ['before_after', 'two_models', 'side_by_side', 'single'];
 const VALID_BLEND_MODES: BlendModeOption[] = ['multiply', 'soft-light', 'source-over'];
 const VALID_ROOM_SHAPES: RoomShape[] = ['rect', 'lshape'];
-const VALID_GALLERY_TEMPLATES: GalleryTemplate[] = ['dark_showroom', 'light_gallery', 'studio_neutral'];
+const VALID_GALLERY_TEMPLATES: GalleryTemplate[] = [
+  'dark_showroom',
+  'light_gallery',
+  'premium_gallery',
+  'studio_neutral',
+];
 const VALID_GALLERY_SCALE_MODES: GalleryScaleMode[] = ['repeat_cm', 'repeat_count'];
 const VALID_GALLERY_ORIENTATIONS: GalleryPatternOrientation[] = [0, 90, 180, 270];
+const VALID_GALLERY_DISPLAY_MODES: GalleryDisplayMode[] = ['accurate', 'realistic', 'commercial'];
+const VALID_GALLERY_FLOOR_MODES: GalleryFloorMode[] = ['showroom', 'full', 'front_area', 'runner', 'unrolled'];
+const VALID_GALLERY_QUALITY_PRESETS: GalleryQualityPreset[] = ['auto', 'performance', 'balanced', 'high', 'ultra'];
+const VALID_GALLERY_LABEL_MODES: GalleryLabelMode[] = ['clean', 'names', 'numbers', 'title_only'];
+const VALID_GALLERY_SIDE_PALETTES: GallerySideDecorPaletteMode[] = ['neutral', 'catalog'];
 
 const MAX_POLY_POINTS = 200;
 const MAX_STUDIO_PROPS = 150;
@@ -258,6 +275,30 @@ function validatePlainCarpetConfig(raw: unknown): PlainCarpetConfig | null {
   if (raw.installPricePerM2 !== undefined) {
     if (!isFiniteNonNegative(raw.installPricePerM2)) return null;
     out.installPricePerM2 = raw.installPricePerM2;
+  }
+  if (raw.swatchWidthCm !== undefined) {
+    if (!isFinitePositive(raw.swatchWidthCm) || raw.swatchWidthCm > 500) return null;
+    out.swatchWidthCm = raw.swatchWidthCm;
+  }
+  if (raw.swatchLengthCm !== undefined) {
+    if (!isFinitePositive(raw.swatchLengthCm) || raw.swatchLengthCm > 500) return null;
+    out.swatchLengthCm = raw.swatchLengthCm;
+  }
+  if (raw.detailScale !== undefined) {
+    if (!isFinitePositive(raw.detailScale) || raw.detailScale < 0.25 || raw.detailScale > 4) return null;
+    out.detailScale = raw.detailScale;
+  }
+  if (raw.preserveStippling !== undefined) {
+    if (typeof raw.preserveStippling !== 'boolean') return null;
+    out.preserveStippling = raw.preserveStippling;
+  }
+  if (raw.preserveFineLines !== undefined) {
+    if (typeof raw.preserveFineLines !== 'boolean') return null;
+    out.preserveFineLines = raw.preserveFineLines;
+  }
+  if (raw.colorUniformity !== undefined) {
+    if (!isFiniteNumber(raw.colorUniformity) || raw.colorUniformity < 0 || raw.colorUniformity > 1) return null;
+    out.colorUniformity = raw.colorUniformity;
   }
   if (raw.underlayPricePerM2 !== undefined) {
     if (!isFiniteNonNegative(raw.underlayPricePerM2)) return null;
@@ -1307,6 +1348,13 @@ function validateRollGalleryItem(raw: unknown): RollGalleryItem | null {
     return null;
   }
 
+  if (raw.sku !== undefined && !isSafeString(raw.sku, 80)) return null;
+  if (raw.colorCode !== undefined && !isSafeString(raw.colorCode, 80)) return null;
+  if (raw.verticalOffset !== undefined && (!isFiniteNumber(raw.verticalOffset) || Math.abs(raw.verticalOffset) > 10)) return null;
+  if (raw.pileIntensity !== undefined && (!isFiniteNumber(raw.pileIntensity) || raw.pileIntensity < 0 || raw.pileIntensity > 2)) return null;
+  if (raw.edgeShadeIntensity !== undefined && (!isFiniteNumber(raw.edgeShadeIntensity) || raw.edgeShadeIntensity < 0 || raw.edgeShadeIntensity > 2)) return null;
+  if (raw.detailSharpness !== undefined && (!isFiniteNumber(raw.detailSharpness) || raw.detailSharpness < 0 || raw.detailSharpness > 2)) return null;
+
   return {
     id: raw.id,
     name: raw.name,
@@ -1325,6 +1373,54 @@ function validateRollGalleryItem(raw: unknown): RollGalleryItem | null {
     ...(cropRect ? { cropRect } : {}),
     ...(raw.isPlainCarpet !== undefined ? { isPlainCarpet: raw.isPlainCarpet } : {}),
     ...(raw.plainCarpetScale !== undefined ? { plainCarpetScale: raw.plainCarpetScale } : {}),
+    ...(typeof raw.sku === 'string' ? { sku: raw.sku } : {}),
+    ...(typeof raw.colorCode === 'string' ? { colorCode: raw.colorCode } : {}),
+    ...(isFiniteNumber(raw.verticalOffset) ? { verticalOffset: raw.verticalOffset } : {}),
+    ...(isFiniteNumber(raw.pileIntensity) ? { pileIntensity: raw.pileIntensity } : {}),
+    ...(isFiniteNumber(raw.edgeShadeIntensity) ? { edgeShadeIntensity: raw.edgeShadeIntensity } : {}),
+    ...(isFiniteNumber(raw.detailSharpness) ? { detailSharpness: raw.detailSharpness } : {}),
+  };
+}
+
+function validateGalleryLightingConfig(raw: unknown): GalleryLightingConfig | null {
+  if (!isObject(raw)) return null;
+  if (!VALID_GALLERY_DISPLAY_MODES.includes(raw.displayMode as GalleryDisplayMode)) return null;
+  if (!isFiniteNumber(raw.exposure) || raw.exposure < 0.4 || raw.exposure > 2) return null;
+  if (!isFiniteNumber(raw.ambientIntensity) || raw.ambientIntensity < 0 || raw.ambientIntensity > 2) return null;
+  if (!isFiniteNumber(raw.directIntensity) || raw.directIntensity < 0 || raw.directIntensity > 3) return null;
+  if (!isFiniteNumber(raw.envIntensity) || raw.envIntensity < 0 || raw.envIntensity > 2) return null;
+  if (!isFiniteNumber(raw.temperatureK) || raw.temperatureK < 2500 || raw.temperatureK > 9000) return null;
+  if (!isFiniteNumber(raw.contrast) || raw.contrast < 0.5 || raw.contrast > 2) return null;
+  if (typeof raw.preserveOriginalColor !== 'boolean') return null;
+  return {
+    displayMode: raw.displayMode as GalleryDisplayMode,
+    exposure: raw.exposure,
+    ambientIntensity: raw.ambientIntensity,
+    directIntensity: raw.directIntensity,
+    envIntensity: raw.envIntensity,
+    temperatureK: raw.temperatureK,
+    contrast: raw.contrast,
+    preserveOriginalColor: raw.preserveOriginalColor,
+  };
+}
+
+function validateGalleryCustomCamera(raw: unknown): GalleryCustomCamera | null {
+  if (!isObject(raw)) return null;
+  if (
+    !Array.isArray(raw.position) ||
+    raw.position.length !== 3 ||
+    !raw.position.every(isFiniteNumber)
+  ) return null;
+  if (
+    !Array.isArray(raw.target) ||
+    raw.target.length !== 3 ||
+    !raw.target.every(isFiniteNumber)
+  ) return null;
+  if (!isFiniteNumber(raw.fov) || raw.fov < 12 || raw.fov > 95) return null;
+  return {
+    position: [raw.position[0], raw.position[1], raw.position[2]],
+    target: [raw.target[0], raw.target[1], raw.target[2]],
+    fov: raw.fov,
   };
 }
 
@@ -1345,6 +1441,28 @@ export function validateRollGalleryState(raw: unknown): RollGalleryState | null 
   if (raw.showSideDecorRolls !== undefined && typeof raw.showSideDecorRolls !== 'boolean') return null;
   if (raw.neutralLighting !== undefined && typeof raw.neutralLighting !== 'boolean') return null;
   if (raw.carpetFloorFromSelectedRoll !== undefined && typeof raw.carpetFloorFromSelectedRoll !== 'boolean') return null;
+  if (raw.floorMode !== undefined && !VALID_GALLERY_FLOOR_MODES.includes(raw.floorMode as GalleryFloorMode)) return null;
+  if (raw.floorRotationDeg !== undefined && !VALID_GALLERY_ORIENTATIONS.includes(raw.floorRotationDeg as GalleryPatternOrientation)) return null;
+  if (raw.displayMode !== undefined && !VALID_GALLERY_DISPLAY_MODES.includes(raw.displayMode as GalleryDisplayMode)) return null;
+  let lighting: GalleryLightingConfig | undefined;
+  if (raw.lighting !== undefined) {
+    const validLight = validateGalleryLightingConfig(raw.lighting);
+    if (!validLight) return null;
+    lighting = validLight;
+  }
+  if (raw.sideDecorCount !== undefined && (!isFiniteNumber(raw.sideDecorCount) || raw.sideDecorCount < 0 || raw.sideDecorCount > 5)) return null;
+  if (raw.sideDecorLightIntensity !== undefined && (!isFiniteNumber(raw.sideDecorLightIntensity) || raw.sideDecorLightIntensity < 0 || raw.sideDecorLightIntensity > 2)) return null;
+  if (raw.sideDecorPaletteMode !== undefined && !VALID_GALLERY_SIDE_PALETTES.includes(raw.sideDecorPaletteMode as GallerySideDecorPaletteMode)) return null;
+  if (raw.qualityPreset !== undefined && !VALID_GALLERY_QUALITY_PRESETS.includes(raw.qualityPreset as GalleryQualityPreset)) return null;
+  if (raw.labelMode !== undefined && !VALID_GALLERY_LABEL_MODES.includes(raw.labelMode as GalleryLabelMode)) return null;
+  let customCamera: GalleryCustomCamera | undefined;
+  if (raw.customCamera !== undefined) {
+    const validCam = validateGalleryCustomCamera(raw.customCamera);
+    if (!validCam) return null;
+    customCamera = validCam;
+  }
+  if (raw.cameraFovDeg !== undefined && (!isFiniteNumber(raw.cameraFovDeg) || raw.cameraFovDeg < 18 || raw.cameraFovDeg > 70)) return null;
+
   const selectedRollId =
     raw.selectedRollId === null
       ? null
@@ -1373,6 +1491,17 @@ export function validateRollGalleryState(raw: unknown): RollGalleryState | null 
     ...(raw.carpetFloorFromSelectedRoll !== undefined
       ? { carpetFloorFromSelectedRoll: raw.carpetFloorFromSelectedRoll }
       : {}),
+    ...(raw.floorMode !== undefined ? { floorMode: raw.floorMode as GalleryFloorMode } : {}),
+    ...(raw.floorRotationDeg !== undefined ? { floorRotationDeg: raw.floorRotationDeg as GalleryPatternOrientation } : {}),
+    ...(raw.displayMode !== undefined ? { displayMode: raw.displayMode as GalleryDisplayMode } : {}),
+    ...(lighting ? { lighting } : {}),
+    ...(isFiniteNumber(raw.sideDecorCount) ? { sideDecorCount: raw.sideDecorCount } : {}),
+    ...(isFiniteNumber(raw.sideDecorLightIntensity) ? { sideDecorLightIntensity: raw.sideDecorLightIntensity } : {}),
+    ...(raw.sideDecorPaletteMode !== undefined ? { sideDecorPaletteMode: raw.sideDecorPaletteMode as GallerySideDecorPaletteMode } : {}),
+    ...(raw.qualityPreset !== undefined ? { qualityPreset: raw.qualityPreset as GalleryQualityPreset } : {}),
+    ...(raw.labelMode !== undefined ? { labelMode: raw.labelMode as GalleryLabelMode } : {}),
+    ...(customCamera ? { customCamera } : {}),
+    ...(isFiniteNumber(raw.cameraFovDeg) ? { cameraFovDeg: raw.cameraFovDeg } : {}),
     selectedRollId,
     rolls,
     updatedAt: raw.updatedAt,

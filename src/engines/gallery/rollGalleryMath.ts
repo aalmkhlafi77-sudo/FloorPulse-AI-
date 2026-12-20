@@ -2,6 +2,7 @@ import {
   CatalogItem,
   GalleryCropRect,
   GalleryPatternOrientation,
+  GalleryQualityPreset,
   GalleryTemplate,
   RollGalleryItem,
   RollGalleryState,
@@ -36,6 +37,51 @@ export const GALLERY_DEFAULT_DESIGNS = [
   },
 ] as const;
 
+/** High-detail botanical scroll carpet designs attached in /public/assets/aistudio/. */
+export const GALLERY_FLORAL_DESIGNS = [
+  {
+    id: 'floral-01',
+    name: 'أوراق زيتوني وفحمي 01',
+    sku: 'FL-201',
+    colorCode: 'OLV-01',
+    imageUrl: '/assets/aistudio/________________01_optimized__2__e9231b00.png',
+  },
+  {
+    id: 'floral-02',
+    name: 'أوراق رمادي وكحلي 02',
+    sku: 'FL-202',
+    colorCode: 'NVY-02',
+    imageUrl: '/assets/aistudio/________________02_optimized__2__3c61c152.png',
+  },
+  {
+    id: 'floral-03',
+    name: 'أوراق بيج وبني دافئ 03',
+    sku: 'FL-203',
+    colorCode: 'BEG-03',
+    imageUrl: '/assets/aistudio/________________03_optimized__1__962d1edb.png',
+  },
+  {
+    id: 'floral-04',
+    name: 'أوراق زيتوني وطيني 04',
+    sku: 'FL-204',
+    colorCode: 'TER-04',
+    imageUrl: '/assets/aistudio/________________04_optimized__2__8020621a.png',
+  },
+  {
+    id: 'floral-05',
+    name: 'أوراق رملي وأزرق 05',
+    sku: 'FL-205',
+    colorCode: 'BLU-05',
+    imageUrl: '/assets/aistudio/________________05_optimized__1__73151893.png',
+  },
+] as const;
+
+export const GALLERY_PLAIN_REFERENCE_SWATCH = {
+  id: 'plain-ribbed-beige',
+  name: 'موكيت حلقي بيج دافئ',
+  imageUrl: '/assets/aistudio/image_7ada5a36.png',
+} as const;
+
 export const GALLERY_LIMITS = {
   MIN_ROLLS: 1,
   MAX_ROLLS: 16,
@@ -49,13 +95,91 @@ export const GALLERY_LIMITS = {
   MAX_REPEAT_CM: 800,
   MIN_REPEAT_COUNT: 0.25,
   MAX_REPEAT_COUNT: 32,
+  MIN_SIDE_DECOR_COUNT: 0,
+  MAX_SIDE_DECOR_COUNT: 5,
 } as const;
 
 export const GALLERY_TEMPLATES: { id: GalleryTemplate; label: string; subtitle: string }[] = [
-  { id: 'dark_showroom', label: 'معرض فاخر داكن', subtitle: 'إضاءة سبوت ومنصة سوداء مطابقة للمرجع' },
-  { id: 'light_gallery', label: 'صالة عرض مشرقة', subtitle: 'خلفية معمارية فاتحة وإضاءة نهارية متوازنة' },
-  { id: 'studio_neutral', label: 'استوديو محايد', subtitle: 'خلفية رمادية نظيفة للكتالوج والعروض' },
+  { id: 'dark_showroom', label: 'معرض فاخر داكن', subtitle: 'سقف سبوتات ومنصة سوداء وأرضية رخام بيج مطابقة للمرجع' },
+  { id: 'light_gallery', label: 'معرض عصري فاتح', subtitle: 'جدران محايدة فاتحة وأرضية حجرية وإضاءة نهارية متوازنة' },
+  { id: 'premium_gallery', label: 'صالة عرض فاخرة', subtitle: 'ألواح خشبية فاخرة وإضاءة معمارية مخفية وحواف برونزية' },
+  { id: 'studio_neutral', label: 'استوديو الكتالوج', subtitle: 'خلفية محايدة نظيفة للكتالوج والعروض التجارية' },
 ];
+
+export const GALLERY_SPACING_PRESETS: { id: string; label: string; cm: number }[] = [
+  { id: 'tight', label: 'متلاصق', cm: 2 },
+  { id: 'close', label: 'متقارب', cm: 4 },
+  { id: 'commercial', label: 'تجاري', cm: 8 },
+  { id: 'wide', label: 'متباعد', cm: 24 },
+];
+
+export const GALLERY_QUALITY_PRESETS: { id: GalleryQualityPreset; label: string; maxTexDim: number; radialSegments: number; dprCap: number }[] = [
+  { id: 'auto', label: 'تلقائي', maxTexDim: 1536, radialSegments: 72, dprCap: 1.5 },
+  { id: 'performance', label: 'أداء سريع', maxTexDim: 1024, radialSegments: 48, dprCap: 1 },
+  { id: 'balanced', label: 'متوازن', maxTexDim: 1536, radialSegments: 72, dprCap: 1.5 },
+  { id: 'high', label: 'جودة عالية', maxTexDim: 2048, radialSegments: 88, dprCap: 2 },
+  { id: 'ultra', label: 'فائقة / تصدير', maxTexDim: 4096, radialSegments: 96, dprCap: 2 },
+];
+
+export const GALLERY_EXPORT_RESOLUTIONS = [
+  { id: 'hd', label: 'HD', width: 1280, height: 720 },
+  { id: 'fhd', label: 'Full HD', width: 1920, height: 1080 },
+  { id: '2k', label: '2K', width: 2560, height: 1440 },
+  { id: '4k', label: '4K', width: 3840, height: 2160 },
+] as const;
+
+export const GALLERY_EXPORT_ASPECTS = [
+  { id: '16:9', label: '16:9', ratio: 16 / 9 },
+  { id: '4:3', label: '4:3', ratio: 4 / 3 },
+  { id: '1:1', label: '1:1', ratio: 1 },
+  { id: '4:5', label: '4:5', ratio: 4 / 5 },
+  { id: '9:16', label: '9:16', ratio: 9 / 16 },
+] as const;
+
+export function resolveExportDimensions(
+  baseLongEdge: number,
+  aspectRatio: number,
+  maxGpuDim = 4096,
+): { width: number; height: number; clamped: boolean } {
+  const safeRatio = Math.max(0.4, Math.min(2.5, aspectRatio));
+  let width: number;
+  let height: number;
+  if (safeRatio >= 1) {
+    width = Math.round(baseLongEdge);
+    height = Math.round(baseLongEdge / safeRatio);
+  } else {
+    height = Math.round(baseLongEdge);
+    width = Math.round(baseLongEdge * safeRatio);
+  }
+  let clamped = false;
+  if (width > maxGpuDim || height > maxGpuDim) {
+    const scale = maxGpuDim / Math.max(width, height);
+    width = Math.round(width * scale);
+    height = Math.round(height * scale);
+    clamped = true;
+  }
+  width = Math.max(320, width - (width % 2));
+  height = Math.max(320, height - (height % 2));
+  return { width, height, clamped };
+}
+
+export function resolveEffectiveTexMaxDim(
+  quality: GalleryQualityPreset | undefined,
+  isSoftwareGl: boolean,
+  isSelectedOrCloseup: boolean,
+  isExport: boolean,
+  gpuMaxTexSize = 4096,
+): number {
+  const preset =
+    GALLERY_QUALITY_PRESETS.find((p) => p.id === (quality ?? 'auto')) ?? GALLERY_QUALITY_PRESETS[0];
+  let target = preset.maxTexDim;
+  if (isExport) target = Math.max(target, 2048);
+  else if (isSelectedOrCloseup && quality !== 'performance') target = Math.max(target, 2048);
+  if (isSoftwareGl && !isExport) {
+    target = Math.min(target, isSelectedOrCloseup ? 1536 : 1024);
+  }
+  return Math.max(512, Math.min(gpuMaxTexSize, target));
+}
 
 export interface RollUvMetrics {
   /** Exact cylindrical circumference in meters (PI * diameterM). */
@@ -455,13 +579,13 @@ export function computeGalleryRowLayout(
   });
 
   const vFovRad = (fovDeg * Math.PI) / 180;
-  const hFovRad = 2 * Math.atan(Math.tan(vFovRad / 2) * Math.max(0.6, aspect));
-  // Balanced showroom hero framing: keeps full plinth, side bay racks peek, and cornice cleanly inside frame
-  const paddedHeight = maxHeightM + 1.05;
-  const paddedWidth = Math.max(3.6, rawWidth + 1.55);
+  const hFovRad = 2 * Math.atan(Math.tan(vFovRad / 2) * Math.max(0.5, aspect));
+  // Commercial hero framing: frames slatted ceiling & track spots, cornice, tall rolls (~72-78% height), plinth & marble floor
+  const paddedHeight = maxHeightM * 1.36 + 0.56;
+  const paddedWidth = Math.max(rawWidth + 0.95, 3.2);
   const distV = paddedHeight / (2 * Math.tan(vFovRad / 2));
   const distH = paddedWidth / (2 * Math.tan(hFovRad / 2));
-  const cameraDistance = Math.max(distV, distH) * 1.06;
+  const cameraDistance = Math.max(distV, distH) * 1.02;
 
   return {
     positionsX,
@@ -469,8 +593,69 @@ export function computeGalleryRowLayout(
     maxHeightM,
     maxDiameterM,
     cameraDistance,
-    cameraTargetY: maxHeightM * 0.5 + 0.08,
+    cameraTargetY: maxHeightM * 0.52 + 0.14,
   };
+}
+
+export interface ProjectedRollLabelInput {
+  rollId: string;
+  index: number;
+  name: string;
+  sku?: string;
+  screenX: number;
+  screenY: number;
+}
+
+export interface ProjectedRollLabelPlacement extends ProjectedRollLabelInput {
+  widthPx: number;
+  compact: boolean;
+  clampedX: number;
+  rowOffsetPx: number;
+}
+
+/**
+ * Resolves anti-overlap screen-space label placement directly underneath each projected roll.
+ * Automatically switches to compact numbered badges when roll density is tight.
+ */
+export function computeProjectedLabelLayout(
+  items: ProjectedRollLabelInput[],
+  viewportWidth: number,
+  maxAllowedRowOffset = 2,
+): { compactMode: boolean; labels: ProjectedRollLabelPlacement[] } {
+  if (items.length === 0) return { compactMode: false, labels: [] };
+  const sorted = [...items].sort((a, b) => a.screenX - b.screenX);
+  let minGap = Infinity;
+  for (let i = 1; i < sorted.length; i++) {
+    minGap = Math.min(minGap, Math.abs(sorted[i].screenX - sorted[i - 1].screenX));
+  }
+  const compactMode = items.length >= 7 || minGap < 72 || viewportWidth < 480;
+  const pad = compactMode ? 18 : 44;
+
+  const rowEnds: number[] = [];
+  const placements: ProjectedRollLabelPlacement[] = sorted.map((it) => {
+    const labelText = compactMode ? `${it.index + 1}` : it.name.slice(0, 14);
+    const estWidth = compactMode ? 22 : Math.max(54, Math.min(118, labelText.length * 6.5 + 22));
+    const clampedX = Math.max(pad, Math.min(viewportWidth - pad, it.screenX));
+    const left = clampedX - estWidth / 2;
+    const right = clampedX + estWidth / 2;
+
+    let row = 0;
+    while (row < maxAllowedRowOffset && rowEnds[row] !== undefined && left < rowEnds[row] + 6) {
+      row++;
+    }
+    rowEnds[row] = right;
+    return {
+      ...it,
+      widthPx: estWidth,
+      compact: compactMode,
+      clampedX,
+      rowOffsetPx: row * (compactMode ? 0 : 20),
+    };
+  });
+
+  // Restore original roll index order
+  placements.sort((a, b) => a.index - b.index);
+  return { compactMode, labels: placements };
 }
 
 export function reorderGalleryRolls<T extends { id: string }>(
@@ -529,13 +714,22 @@ export function createInitialRollGalleryState(rollCount = 5): RollGalleryState {
   return {
     collectionName: 'موكيت من الجدار إلى الجدار',
     template: 'dark_showroom',
-    spacingCm: 28,
+    spacingCm: 2,
     showCollectionTitle: true,
     showHeightIndicator: true,
     showMaterialNames: true,
     showSideDecorRolls: true,
     neutralLighting: false,
     carpetFloorFromSelectedRoll: false,
+    floorMode: 'showroom',
+    floorRotationDeg: 0,
+    displayMode: 'realistic',
+    sideDecorCount: 3,
+    sideDecorLightIntensity: 0.65,
+    sideDecorPaletteMode: 'neutral',
+    qualityPreset: 'auto',
+    labelMode: 'names',
+    cameraFovDeg: 34,
     selectedRollId: rolls[0]?.id ?? null,
     rolls,
     updatedAt: new Date().toISOString(),

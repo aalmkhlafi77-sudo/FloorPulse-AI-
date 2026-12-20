@@ -1,4 +1,4 @@
-import { ChangeEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { ChangeEvent, MouseEvent, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
   ChevronLeft,
@@ -11,17 +11,36 @@ import {
   ImagePlus,
   Layers,
   LayoutGrid,
+  Pipette,
   Plus,
   RotateCcw,
+  RotateCw,
+  Save,
+  Sparkles,
   SunMedium,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import { FloorPulseStore } from '../hooks/useFloorPulseStore';
-import { GalleryPatternOrientation, GalleryTemplate, RollGalleryItem } from '../types';
+import {
+  GalleryDisplayMode,
+  GalleryFloorMode,
+  GalleryLabelMode,
+  GalleryPatternOrientation,
+  GalleryQualityPreset,
+  GalleryTemplate,
+  RollGalleryItem,
+} from '../types';
 import {
   GALLERY_DEFAULT_DESIGNS,
+  GALLERY_EXPORT_ASPECTS,
+  GALLERY_EXPORT_RESOLUTIONS,
+  GALLERY_FLORAL_DESIGNS,
   GALLERY_LIMITS,
+  GALLERY_PLAIN_REFERENCE_SWATCH,
+  GALLERY_QUALITY_PRESETS,
+  GALLERY_SPACING_PRESETS,
   GALLERY_TEMPLATES,
   applyMaterialSourceToRoll,
   applyRollCropUpdate,
@@ -35,10 +54,19 @@ import {
   normalizeCropRect,
   reorderGalleryRolls,
 } from '../engines/gallery/rollGalleryMath';
+import {
+  ColorProbeResult,
+  DISPLAY_MODE_PRESETS,
+  clampLightingSettings,
+} from '../engines/gallery/colorFidelity';
 import { validateAndReadImageFile } from '../services/images/imageValidation';
 import { formatNum, triggerDownload, uid } from '../utils/format';
 import { EnglishNumberInput } from '../components/common/EnglishInputs';
-import { GalleryViewPreset, RollGalleryCanvas3D, RollGalleryCanvasHandle } from '../components/gallery/RollGalleryCanvas3D';
+import {
+  GalleryViewPreset,
+  RollGalleryCanvas3D,
+  RollGalleryCanvasHandle,
+} from '../components/gallery/RollGalleryCanvas3D';
 import { FlatRepeatPreviewModal } from '../components/studio/FlatRepeatPreviewModal';
 
 interface RollGalleryPageProps {
@@ -46,6 +74,34 @@ interface RollGalleryPageProps {
 }
 
 const ORIENTATION_OPTIONS: GalleryPatternOrientation[] = [0, 90, 180, 270];
+
+const CAMERA_PRESETS: Array<{ id: GalleryViewPreset; label: string }> = [
+  { id: 'angled', label: 'معرض مائل' },
+  { id: 'front', label: 'أمامي' },
+  { id: 'angled_right', label: 'يمين' },
+  { id: 'angled_left', label: 'يسار' },
+  { id: 'three_quarter', label: 'زاوية 3/4' },
+  { id: 'closeup', label: 'رول مقرب' },
+  { id: 'closeup_group', label: 'مجموعة مقربة' },
+  { id: 'texture_detail', label: 'تفصيل النسيج' },
+  { id: 'full_showroom', label: 'المعرض كامل' },
+  { id: 'floor_carpet', label: 'الأرضية' },
+];
+
+const FLOOR_MODES: Array<{ id: GalleryFloorMode; label: string }> = [
+  { id: 'showroom', label: 'رخام المعرض' },
+  { id: 'full', label: 'فرش كامل' },
+  { id: 'front_area', label: 'مساحة أمامية' },
+  { id: 'runner', label: 'ممر وسطي' },
+  { id: 'unrolled', label: 'مفروش من الرول' },
+];
+
+const LABEL_MODES: Array<{ id: GalleryLabelMode; label: string }> = [
+  { id: 'names', label: 'الأسماء' },
+  { id: 'numbers', label: 'أرقام + دليل' },
+  { id: 'title_only', label: 'العنوان فقط' },
+  { id: 'clean', label: 'صورة نظيفة' },
+];
 
 function probeImageDimensions(src: string): Promise<{ width: number; height: number } | null> {
   return new Promise((resolve) => {
@@ -66,10 +122,14 @@ function OriginalDesignComparisonPane({
   roll,
   effectiveWidthCm,
   effectiveLengthCm,
+  probeUv,
+  onProbeClick,
 }: {
   roll: RollGalleryItem;
   effectiveWidthCm: number;
   effectiveLengthCm: number;
+  probeUv: { u: number; v: number };
+  onProbeClick: (u: number, v: number) => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [natDims, setNatDims] = useState<{ w: number; h: number } | null>(null);
@@ -87,7 +147,7 @@ function OriginalDesignComparisonPane({
       const cw = Math.max(16, Math.round(crop.width * img.naturalWidth));
       const ch = Math.max(16, Math.round(crop.height * img.naturalHeight));
       const rot90 = roll.orientationDeg === 90 || roll.orientationDeg === 270;
-      const maxDim = 680;
+      const maxDim = 540;
       const sc = Math.min(1, maxDim / Math.max(cw, ch));
       const dw = Math.max(32, Math.round(cw * sc));
       const dh = Math.max(32, Math.round(ch * sc));
@@ -122,33 +182,48 @@ function OriginalDesignComparisonPane({
     };
   }, [roll.imageUrl, roll.orientationDeg, crop.x, crop.y, crop.width, crop.height]);
 
+  const handleCanvasClick = (e: MouseEvent<HTMLCanvasElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const u = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const v = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+    onProbeClick(u, v);
+  };
+
   return (
     <div
       data-testid="gallery-compare-original"
-      className="flex flex-col justify-between rounded-xl border border-[var(--fp-border)] bg-[#1F242D] p-3 text-slate-100"
+      className="flex flex-col justify-between rounded-xl border border-[var(--fp-border)] bg-[#1A1E26] p-2.5 text-slate-100 h-full min-h-[300px]"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 text-xs">
-        <span className="font-extrabold text-[var(--fp-gold)]">ملف التصميم الأصلي (إضاءة محايدة)</span>
-        <span className="rounded bg-slate-800/90 px-2 py-0.5 text-[10px] font-num text-slate-300">
-          {isCropped ? 'مقصوص' : 'كامل الصورة 100%'} · <span dir="ltr">{roll.orientationDeg}°</span>
+      <div className="flex flex-wrap items-center justify-between gap-1.5 pb-1.5 text-[11px]">
+        <span className="font-extrabold text-[var(--fp-gold)]">1. الصورة الأصلية (انقر لقياس اللون)</span>
+        <span className="rounded bg-slate-800/90 px-1.5 py-0.5 text-[10px] font-num text-slate-300">
+          {isCropped ? 'مقصوص' : 'كامل 100%'} · <span dir="ltr">{roll.orientationDeg}°</span>
         </span>
       </div>
 
-      <div className="grid flex-1 place-items-center overflow-hidden rounded-lg border border-white/10 bg-[#181C24] p-3 min-h-[240px]">
-        <canvas
-          ref={canvasRef}
-          data-testid="gallery-compare-original-canvas"
-          className="max-h-[290px] max-w-full rounded object-contain shadow-md"
-        />
+      <div className="relative grid flex-1 place-items-center overflow-hidden rounded-lg border border-white/10 bg-[#12151C] p-2 min-h-[210px]">
+        <div className="relative inline-block max-h-[260px] max-w-full">
+          <canvas
+            ref={canvasRef}
+            data-testid="gallery-compare-original-canvas"
+            onClick={handleCanvasClick}
+            className="max-h-[260px] max-w-full cursor-crosshair rounded object-contain shadow"
+          />
+          <span
+            className="pointer-events-none absolute h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-[#F5C451] shadow"
+            style={{ left: `${probeUv.u * 100}%`, top: `${probeUv.v * 100}%` }}
+          />
+        </div>
       </div>
 
-      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-300 font-num">
+      <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1 text-[10px] text-slate-300 font-num">
         <span>
-          المقاس على الرول: {formatNum(effectiveWidthCm)} × {formatNum(effectiveLengthCm)} cm
+          المقاس: {formatNum(effectiveWidthCm)} × {formatNum(effectiveLengthCm)} cm
         </span>
         {natDims && (
           <span>
-            الأصل: {natDims.w}×{natDims.h} px
+            {natDims.w}×{natDims.h} px
           </span>
         )}
       </div>
@@ -162,6 +237,25 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
   const [viewPreset, setViewPreset] = useState<GalleryViewPreset>('angled');
   const [catalogPickerMode, setCatalogPickerMode] = useState<'closed' | 'add' | 'replace'>('closed');
   const [previewModalOpen, setPreviewModalOpen] = useState(false);
+  const [inspectSpinDeg, setInspectSpinDeg] = useState(0);
+  const [probeUv, setProbeUv] = useState<{ u: number; v: number }>({ u: 0.5, v: 0.5 });
+  const [probeResult, setProbeResult] = useState<ColorProbeResult | null>(null);
+  const [processedUrl, setProcessedUrl] = useState<string | null>(null);
+
+  // Commercial export dialog state (FP14-11)
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportFormat, setExportFormat] = useState<'png' | 'jpeg' | 'webp'>('png');
+  const [exportResId, setExportResId] = useState<'hd' | 'fhd' | '2k' | '4k' | 'custom'>('fhd');
+  const [exportAspectId, setExportAspectId] = useState<string>('16:9');
+  const [exportCustomW, setExportCustomW] = useState(1920);
+  const [exportCustomH, setExportCustomH] = useState(1080);
+  const [exportLabelMode, setExportLabelMode] = useState<GalleryLabelMode>('names');
+  const [exportIncludeSku, setExportIncludeSku] = useState(false);
+  const [exportIncludeDims, setExportIncludeDims] = useState(false);
+  const [exportCleanMode, setExportCleanMode] = useState(false);
+  const [exportWatermark, setExportWatermark] = useState('');
+  const [exportLogoUrl, setExportLogoUrl] = useState<string | null>(null);
+  const [exportBusy, setExportBusy] = useState(false);
 
   const selectedRoll = useMemo(
     () => gallery.rolls.find((r) => r.id === gallery.selectedRollId) ?? gallery.rolls[0] ?? null,
@@ -177,12 +271,79 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
     [selectedRoll, catalog],
   );
 
+  const effectiveLighting = useMemo(
+    () =>
+      gallery.lighting
+        ? clampLightingSettings(gallery.lighting)
+        : gallery.neutralLighting
+          ? clampLightingSettings({ displayMode: 'accurate' })
+          : clampLightingSettings({ displayMode: gallery.displayMode ?? 'realistic' }),
+    [gallery.lighting, gallery.neutralLighting, gallery.displayMode],
+  );
+
+  const activeFloorMode: GalleryFloorMode =
+    gallery.floorMode && gallery.floorMode !== 'showroom'
+      ? gallery.floorMode
+      : gallery.carpetFloorFromSelectedRoll
+        ? 'full'
+        : 'showroom';
+
+  const activeLabelMode: GalleryLabelMode =
+    gallery.labelMode ?? (gallery.showMaterialNames ? 'names' : 'clean');
+
+  // Refresh processed texture preview & color probe when comparing
+  useEffect(() => {
+    if (viewPreset !== 'compare' || !selectedRoll) return;
+    const t = window.setTimeout(() => {
+      setProcessedUrl(canvasRef.current?.getProcessedPreviewDataUrl(selectedRoll.id) ?? null);
+      const res = canvasRef.current?.sampleRollColorProbe(probeUv.u, probeUv.v) ?? null;
+      if (res) setProbeResult(res);
+    }, 320);
+    return () => clearTimeout(t);
+  }, [
+    viewPreset,
+    selectedRoll?.id,
+    selectedRoll?.imageUrl,
+    selectedRoll?.orientationDeg,
+    selectedRoll?.cropRect,
+    effectiveLighting.displayMode,
+    effectiveLighting.contrast,
+    effectiveLighting.exposure,
+    probeUv.u,
+    probeUv.v,
+  ]);
+
   const updateSelectedRoll = (updater: (roll: RollGalleryItem) => RollGalleryItem) => {
     if (!selectedRoll) return;
     updateGallery((prev) => ({
       ...prev,
       rolls: prev.rolls.map((r) => (r.id === selectedRoll.id ? updater(r) : r)),
     }));
+  };
+
+  const applyDisplayMode = (mode: GalleryDisplayMode) => {
+    const preset = DISPLAY_MODE_PRESETS[mode].settings;
+    updateGallery((prev) => ({
+      ...prev,
+      displayMode: mode,
+      neutralLighting: mode === 'accurate',
+      lighting: { displayMode: mode, ...preset },
+    }));
+  };
+
+  const updateLightingPatch = (patch: Partial<typeof effectiveLighting>) => {
+    updateGallery((prev) => {
+      const next = clampLightingSettings({
+        ...effectiveLighting,
+        ...patch,
+      });
+      return {
+        ...prev,
+        displayMode: next.displayMode,
+        neutralLighting: next.displayMode === 'accurate' || next.preserveOriginalColor,
+        lighting: next,
+      };
+    });
   };
 
   const applySourceToRollById = async (
@@ -197,6 +358,8 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
       heightM?: number;
       isPlainCarpet?: boolean;
       plainCarpetScale?: number;
+      sku?: string;
+      colorCode?: string;
     },
   ) => {
     let natW = source.naturalWidth;
@@ -210,16 +373,51 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
     }
     updateGallery((prev) => ({
       ...prev,
-      rolls: prev.rolls.map((r) =>
-        r.id === rollId
-          ? applyMaterialSourceToRoll(r, {
-              ...source,
-              naturalWidth: natW,
-              naturalHeight: natH,
-            })
-          : r,
-      ),
+      rolls: prev.rolls.map((r) => {
+        if (r.id !== rollId) return r;
+        const updated = applyMaterialSourceToRoll(r, {
+          ...source,
+          naturalWidth: natW,
+          naturalHeight: natH,
+        });
+        return {
+          ...updated,
+          ...(source.sku !== undefined ? { sku: source.sku } : {}),
+          ...(source.colorCode !== undefined ? { colorCode: source.colorCode } : {}),
+        };
+      }),
     }));
+  };
+
+  const loadFloralShowcase10 = () => {
+    const rolls = Array.from({ length: 10 }, (_, idx) => {
+      const d = GALLERY_FLORAL_DESIGNS[idx % GALLERY_FLORAL_DESIGNS.length];
+      return createRollGalleryItem(idx, {
+        id: `roll-fl-${idx + 1}`,
+        name: d.name,
+        sku: d.sku,
+        colorCode: d.colorCode,
+        imageUrl: d.imageUrl,
+        heightM: 4,
+        diameterCm: 48,
+        scaleMode: 'repeat_count',
+        repeatCountVertical: 4,
+        repeatWidthCm: 100,
+        repeatLengthCm: 100,
+      });
+    });
+    updateGallery((prev) => ({
+      ...prev,
+      template: 'dark_showroom',
+      spacingCm: 2,
+      collectionName: 'موكيت من الجدار إلى الجدار',
+      rolls,
+      selectedRollId: rolls[0].id,
+      showMaterialNames: true,
+      labelMode: 'numbers',
+    }));
+    setViewPreset('angled');
+    pushToast('success', 'تم تجهيز عرض 10 رولات بتصاميم أوراق عالية الدقة وتباعد 2 سم.');
   };
 
   const handleSetRollCount = (targetCount: number) => {
@@ -240,12 +438,7 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
       }
       const nextRolls = [...prev.rolls];
       while (nextRolls.length < clamped) {
-        const idx = nextRolls.length;
-        nextRolls.push(
-          createRollGalleryItem(idx, {
-            id: uid('roll'),
-          }),
-        );
+        nextRolls.push(createRollGalleryItem(nextRolls.length, { id: uid('roll') }));
       }
       return {
         ...prev,
@@ -273,9 +466,7 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
         errors.push(`${file.name}: ${res.error ?? 'ملف صورة تالف أو غير مدعوم'}`);
         continue;
       }
-      const base = createRollGalleryItem(gallery.rolls.length + added.length, {
-        id: uid('roll'),
-      });
+      const base = createRollGalleryItem(gallery.rolls.length + added.length, { id: uid('roll') });
       const unified = applyMaterialSourceToRoll(base, {
         name: file.name.replace(/\.[^.]+$/, '').slice(0, 28) || 'رول مخصص',
         imageUrl: res.dataUrl,
@@ -294,7 +485,6 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
       }));
       pushToast('success', `تمت إضافة ${added.length} رول بنجاح إلى معرض الرولات.`);
     }
-
     if (errors.length > 0) {
       pushToast('error', `رُفض ملف غير صالح: ${errors[0]}`);
     }
@@ -304,13 +494,11 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file || !selectedRoll) return;
-
     const res = await validateAndReadImageFile(file);
     if (!res.ok || !res.dataUrl) {
       pushToast('error', `${file.name}: ${res.error ?? 'ملف صورة تالف أو غير مدعوم'}`);
       return;
     }
-
     updateGallery((prev) => ({
       ...prev,
       rolls: prev.rolls.map((r) =>
@@ -325,7 +513,19 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
           : r,
       ),
     }));
-    pushToast('success', `تم استبدال خامة الرول المحدد بـ "${file.name}" مع إعادة ضبط الإطار الكامل.`);
+    pushToast('success', `تم استبدال خامة الرول المحدد بـ "${file.name}".`);
+  };
+
+  const handleUploadExportLogo = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const res = await validateAndReadImageFile(file);
+    if (!res.ok || !res.dataUrl) {
+      pushToast('error', 'تعذّر قراءة ملف الشعار.');
+      return;
+    }
+    setExportLogoUrl(res.dataUrl);
   };
 
   const handleSelectCatalogItem = async (itemId: string) => {
@@ -425,171 +625,295 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
     });
   };
 
-  const handleExport = (format: 'png' | 'jpeg') => {
-    const dataUrl = canvasRef.current?.exportSnapshot(format, 1600, 900);
+  const handleSaveCustomCamera = () => {
+    const cam = canvasRef.current?.getCameraState();
+    if (!cam) return;
+    updateGallery((prev) => ({ ...prev, customCamera: cam }));
+    setViewPreset('custom');
+    pushToast('success', 'تم حفظ زاوية الكاميرا المخصصة بنجاح.');
+  };
+
+  const handleQuickExport = (format: 'png' | 'jpeg') => {
+    const dataUrl = canvasRef.current?.exportSnapshot(format, 1920, 1080);
     if (!dataUrl) {
       pushToast('error', 'تعذر التقاط صورة المعرض ثلاثي الأبعاد.');
       return;
     }
     triggerDownload(dataUrl, `FloorPulse-RollGallery-${Date.now()}.${format}`);
-    pushToast('success', `تم تصدير لقطة المعرض عالية الدقة (${format.toUpperCase()}).`);
+    pushToast('success', `تم تصدير لقطة المعرض (${format.toUpperCase()}).`);
+  };
+
+  const handleCommercialExport = async () => {
+    if (!canvasRef.current || exportBusy) return;
+    setExportBusy(true);
+    try {
+      const aspectObj = GALLERY_EXPORT_ASPECTS.find((a) => a.id === exportAspectId) ?? GALLERY_EXPORT_ASPECTS[0];
+      const resObj = GALLERY_EXPORT_RESOLUTIONS.find((r) => r.id === exportResId);
+      const result = await canvasRef.current.exportSnapshotDetailed({
+        format: exportFormat,
+        ...(exportResId === 'custom'
+          ? { width: clampNumber(exportCustomW, 320, 4096), height: clampNumber(exportCustomH, 320, 4096) }
+          : { longEdge: resObj?.width ?? 1920, aspectRatio: aspectObj.ratio }),
+        labelMode: exportLabelMode,
+        includeSku: exportIncludeSku,
+        includeDims: exportIncludeDims,
+        cleanMode: exportCleanMode,
+        watermarkText: exportWatermark,
+        companyLogoDataUrl: exportLogoUrl,
+      });
+      if (!result) {
+        pushToast('error', 'تعذر توليد ملف التصدير.');
+        return;
+      }
+      triggerDownload(
+        result.dataUrl,
+        `FloorPulse-Gallery-${result.width}x${result.height}.${result.format}`,
+      );
+      pushToast(
+        result.clamped ? 'warning' : 'success',
+        result.clamped
+          ? `تم التصدير بأعلى دقة يدعمها كرت الشاشة (${result.width}×${result.height} ${result.format.toUpperCase()}).`
+          : `تم التصدير بنجاح (${result.width}×${result.height} ${result.format.toUpperCase()}).`,
+      );
+      setExportOpen(false);
+    } finally {
+      setExportBusy(false);
+    }
   };
 
   return (
     <div className="space-y-4" data-testid="roll-gallery-page">
-      <div className="grid grid-cols-1 gap-4 items-start lg:grid-cols-[1fr_360px]">
-        {/* Left/Main 3D Showroom Column */}
+      <div className="grid grid-cols-1 gap-4 items-start lg:grid-cols-[1fr_365px]">
+        {/* Main 3D Showroom Column */}
         <div className="space-y-3 min-w-0">
-          {/* Action Toolbar */}
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--fp-border)] bg-[var(--fp-panel)] px-3 py-2.5">
-            <div className="flex flex-wrap items-center gap-1.5">
+          {/* Primary Toolbar */}
+          <div className="space-y-2 rounded-2xl border border-[var(--fp-border)] bg-[var(--fp-panel)] px-3 py-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(['accurate', 'realistic', 'commercial'] as GalleryDisplayMode[]).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    data-testid={`gallery-display-mode-${mode}`}
+                    onClick={() => applyDisplayMode(mode)}
+                    className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold whitespace-nowrap transition-colors ${
+                      effectiveLighting.displayMode === mode
+                        ? 'border-[var(--fp-gold)] bg-amber-500/20 text-[var(--fp-gold)]'
+                        : 'border-[var(--fp-border)] text-[var(--fp-muted)] hover:text-[var(--fp-text)]'
+                    }`}
+                  >
+                    {DISPLAY_MODE_PRESETS[mode].label}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  data-testid="gallery-preset-compare"
+                  onClick={() => setViewPreset((v) => (v === 'compare' ? 'angled' : 'compare'))}
+                  className={`flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-bold whitespace-nowrap ${
+                    viewPreset === 'compare'
+                      ? 'border-[var(--fp-cyan)] bg-sky-500/15 text-[var(--fp-cyan)]'
+                      : 'border-[var(--fp-border)] text-[var(--fp-muted)] hover:text-[var(--fp-text)]'
+                  }`}
+                >
+                  <Columns2 className="h-3.5 w-3.5" />
+                  <span>مقارنة ثلاثية</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="gallery-load-floral-10"
+                  onClick={loadFloralShowcase10}
+                  className="flex items-center gap-1 rounded-lg border border-amber-500/45 bg-amber-500/10 px-2.5 py-1 text-[11px] font-bold text-[var(--fp-gold)] hover:bg-amber-500/20 whitespace-nowrap"
+                >
+                  <Sparkles className="h-3 w-3" />
+                  <span>عرض 10 رولات مرجعي</span>
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  data-testid="gallery-open-export-modal"
+                  onClick={() => setExportOpen(true)}
+                  className="flex items-center gap-1.5 rounded-lg bg-[#10B981] px-3 py-1.5 text-xs font-bold text-[#080F1D] hover:brightness-105 whitespace-nowrap"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>تصدير احترافي</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="gallery-export-png"
+                  onClick={() => handleQuickExport('png')}
+                  className="rounded-lg border border-[var(--fp-border)] px-2 py-1 text-[11px] font-semibold hover:bg-slate-500/10"
+                >
+                  PNG
+                </button>
+                <button
+                  type="button"
+                  data-testid="gallery-export-jpeg"
+                  onClick={() => handleQuickExport('jpeg')}
+                  className="rounded-lg border border-[var(--fp-border)] px-2 py-1 text-[11px] font-semibold hover:bg-slate-500/10"
+                >
+                  JPG
+                </button>
+              </div>
+            </div>
+
+            {/* Camera Presets Strip */}
+            <div className="flex flex-wrap items-center gap-1 border-t border-[var(--fp-border)] pt-2">
+              {CAMERA_PRESETS.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  data-testid={`gallery-preset-${p.id}`}
+                  onClick={() => setViewPreset(p.id)}
+                  className={`rounded-md border px-2 py-1 text-[10px] font-bold whitespace-nowrap transition-colors ${
+                    viewPreset === p.id
+                      ? 'border-[var(--fp-gold)] bg-amber-500/15 text-[var(--fp-gold)]'
+                      : 'border-[var(--fp-border)] text-[var(--fp-muted)] hover:text-[var(--fp-text)]'
+                  }`}
+                >
+                  {p.label}
+                </button>
+              ))}
+              {gallery.customCamera && (
+                <button
+                  type="button"
+                  data-testid="gallery-preset-custom"
+                  onClick={() => setViewPreset('custom')}
+                  className={`rounded-md border px-2 py-1 text-[10px] font-bold whitespace-nowrap ${
+                    viewPreset === 'custom'
+                      ? 'border-[var(--fp-cyan)] bg-sky-500/15 text-[var(--fp-cyan)]'
+                      : 'border-[var(--fp-border)] text-[var(--fp-muted)]'
+                  }`}
+                >
+                  مخصصة
+                </button>
+              )}
               <button
                 type="button"
-                data-testid="gallery-preset-angled"
-                onClick={() => setViewPreset('angled')}
-                className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-bold whitespace-nowrap transition-colors ${
-                  viewPreset === 'angled'
-                    ? 'border-[var(--fp-gold)] bg-amber-500/15 text-[var(--fp-gold)]'
-                    : 'border-[var(--fp-border)] text-[var(--fp-muted)] hover:text-[var(--fp-text)]'
-                }`}
+                data-testid="gallery-save-camera"
+                onClick={handleSaveCustomCamera}
+                className="flex items-center gap-1 rounded-md border border-[var(--fp-border)] px-2 py-1 text-[10px] font-semibold text-[var(--fp-cyan)] hover:bg-sky-500/10 whitespace-nowrap"
+                title="حفظ زاوية الكاميرا الحالية"
               >
-                <Eye className="h-3.5 w-3.5" />
-                <span>عرض المعرض (مائل)</span>
-              </button>
-              <button
-                type="button"
-                data-testid="gallery-preset-front"
-                onClick={() => setViewPreset('front')}
-                className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-bold whitespace-nowrap transition-colors ${
-                  viewPreset === 'front'
-                    ? 'border-[var(--fp-gold)] bg-amber-500/15 text-[var(--fp-gold)]'
-                    : 'border-[var(--fp-border)] text-[var(--fp-muted)] hover:text-[var(--fp-text)]'
-                }`}
-              >
-                <span>أمامي</span>
-              </button>
-              <button
-                type="button"
-                data-testid="gallery-preset-closeup"
-                onClick={() => setViewPreset('closeup')}
-                className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-bold whitespace-nowrap transition-colors ${
-                  viewPreset === 'closeup'
-                    ? 'border-[var(--fp-gold)] bg-amber-500/15 text-[var(--fp-gold)]'
-                    : 'border-[var(--fp-border)] text-[var(--fp-muted)] hover:text-[var(--fp-text)]'
-                }`}
-              >
-                <Camera className="h-3.5 w-3.5" />
-                <span>لقطة 3/4 مقرّبة</span>
-              </button>
-              <button
-                type="button"
-                data-testid="gallery-preset-compare"
-                onClick={() => setViewPreset('compare')}
-                className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-bold whitespace-nowrap transition-colors ${
-                  viewPreset === 'compare'
-                    ? 'border-[var(--fp-cyan)] bg-sky-500/15 text-[var(--fp-cyan)]'
-                    : 'border-[var(--fp-border)] text-[var(--fp-muted)] hover:text-[var(--fp-text)]'
-                }`}
-              >
-                <Columns2 className="h-3.5 w-3.5" />
-                <span>مقارنة الأصل بالرول</span>
+                <Save className="h-3 w-3" />
+                <span>حفظ الزاوية</span>
               </button>
               <button
                 type="button"
                 onClick={() => canvasRef.current?.resetCamera()}
-                className="flex items-center gap-1 rounded-lg border border-[var(--fp-border)] px-2.5 py-1.5 text-xs font-semibold text-[var(--fp-muted)] hover:text-[var(--fp-text)] whitespace-nowrap"
-                title="توسيط الكاميرا"
+                className="flex items-center gap-1 rounded-md border border-[var(--fp-border)] px-2 py-1 text-[10px] font-semibold text-[var(--fp-muted)] hover:text-[var(--fp-text)] whitespace-nowrap"
               >
-                <RotateCcw className="h-3.5 w-3.5" />
+                <RotateCcw className="h-3 w-3" />
                 <span>توسيط</span>
-              </button>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                data-testid="gallery-carpet-floor-btn"
-                onClick={() =>
-                  updateGallery((prev) => ({
-                    ...prev,
-                    carpetFloorFromSelectedRoll: !prev.carpetFloorFromSelectedRoll,
-                  }))
-                }
-                className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-bold whitespace-nowrap transition-colors ${
-                  gallery.carpetFloorFromSelectedRoll
-                    ? 'border-[var(--fp-gold)] bg-amber-500/15 text-[var(--fp-gold)]'
-                    : 'border-[var(--fp-border)] text-[var(--fp-muted)] hover:text-[var(--fp-text)]'
-                }`}
-                title="فرش كامل أرضية المعرض تلقائياً بتصميم الرول المحدد وبنفس مقاس التكرار"
-              >
-                <LayoutGrid className="h-3.5 w-3.5" />
-                <span>فرش أرضية المعرض</span>
-              </button>
-              <button
-                type="button"
-                data-testid="gallery-neutral-light-btn"
-                onClick={() =>
-                  updateGallery((prev) => ({ ...prev, neutralLighting: !prev.neutralLighting }))
-                }
-                className={`flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap ${
-                  gallery.neutralLighting
-                    ? 'border-[var(--fp-cyan)] bg-sky-500/15 text-[var(--fp-cyan)]'
-                    : 'border-[var(--fp-border)] text-[var(--fp-muted)] hover:text-[var(--fp-text)]'
-                }`}
-                title="إضاءة استوديو محايدة لفحص الألوان بدقة"
-              >
-                <SunMedium className="h-3.5 w-3.5" />
-                <span>إضاءة محايدة</span>
-              </button>
-              <button
-                type="button"
-                data-testid="gallery-export-png"
-                onClick={() => handleExport('png')}
-                className="flex items-center gap-1.5 rounded-lg bg-[#10B981] px-3 py-1.5 text-xs font-bold text-[#080F1D] hover:brightness-105 whitespace-nowrap"
-              >
-                <Download className="h-3.5 w-3.5" />
-                <span>تصدير PNG</span>
-              </button>
-              <button
-                type="button"
-                data-testid="gallery-export-jpeg"
-                onClick={() => handleExport('jpeg')}
-                className="rounded-lg border border-[var(--fp-border)] px-2.5 py-1.5 text-xs font-semibold hover:bg-slate-500/10 whitespace-nowrap"
-              >
-                JPG
               </button>
             </div>
           </div>
 
-          {/* 3D WebGL Showroom Viewport + Optional Side-by-Side Original Comparison (stable canvas mount) */}
+          {/* 3D WebGL Showroom Viewport + Upgraded 3-Pane Comparison View (stable canvas mount) */}
           <div
             data-testid={viewPreset === 'compare' && selectedRoll && selectedUv ? 'gallery-comparison-view' : undefined}
             className={
               viewPreset === 'compare' && selectedRoll && selectedUv
-                ? 'grid grid-cols-1 gap-3 md:grid-cols-2 md:h-[420px]'
+                ? 'grid grid-cols-1 gap-2.5 md:grid-cols-3 md:min-h-[380px]'
                 : ''
             }
           >
             {viewPreset === 'compare' && selectedRoll && selectedUv && (
-              <OriginalDesignComparisonPane
-                roll={selectedRoll}
-                effectiveWidthCm={selectedUv.repeatWidthCmDisplay}
-                effectiveLengthCm={selectedUv.repeatLengthCmDisplay}
-              />
+              <>
+                <OriginalDesignComparisonPane
+                  roll={selectedRoll}
+                  effectiveWidthCm={selectedUv.repeatWidthCmDisplay}
+                  effectiveLengthCm={selectedUv.repeatLengthCmDisplay}
+                  probeUv={probeUv}
+                  onProbeClick={(u, v) => setProbeUv({ u, v })}
+                />
+
+                <div
+                  data-testid="gallery-compare-processed"
+                  className="flex flex-col justify-between rounded-xl border border-[var(--fp-border)] bg-[#1A1E26] p-2.5 text-slate-100 h-full min-h-[300px]"
+                >
+                  <div className="flex items-center justify-between gap-1 pb-1.5 text-[11px]">
+                    <span className="font-extrabold text-[var(--fp-cyan)]">2. الخامة المعالجة (Flat)</span>
+                    <span className="font-num text-[10px] text-slate-300">
+                      تباين {formatNum(effectiveLighting.contrast, 2)}
+                    </span>
+                  </div>
+                  <div className="grid flex-1 place-items-center overflow-hidden rounded-lg border border-white/10 bg-[#12151C] p-2 min-h-[210px]">
+                    {processedUrl ? (
+                      <img
+                        src={processedUrl}
+                        alt={selectedRoll.name}
+                        className="max-h-[260px] max-w-full rounded object-contain shadow"
+                      />
+                    ) : (
+                      <div className="text-[11px] text-slate-400">جارٍ تجهيز المعاينة المعالجة…</div>
+                    )}
+                  </div>
+                  {probeResult && (
+                    <div
+                      data-testid="gallery-color-probe-readout"
+                      className="mt-1.5 flex flex-wrap items-center justify-between gap-1 rounded-lg border border-white/10 bg-[#0F131A] px-2 py-1 text-[10px] font-num"
+                    >
+                      <span className="flex items-center gap-1">
+                        <Pipette className="h-3 w-3 text-[var(--fp-gold)]" />
+                        <span
+                          className="inline-block h-2.5 w-2.5 rounded-sm border border-white/25"
+                          style={{ background: probeResult.hexOriginal }}
+                        />
+                        <span>{probeResult.hexOriginal}</span>
+                      </span>
+                      <span className="flex items-center gap-1">
+                        <span
+                          className="inline-block h-2.5 w-2.5 rounded-sm border border-white/25"
+                          style={{ background: probeResult.hexProcessed }}
+                        />
+                        <span>{probeResult.hexProcessed}</span>
+                      </span>
+                      <span
+                        className={
+                          probeResult.deltaEProcessed <= 2
+                            ? 'text-emerald-400 font-bold'
+                            : probeResult.deltaEProcessed <= 5
+                              ? 'text-amber-400 font-bold'
+                              : 'text-red-400 font-bold'
+                        }
+                      >
+                        ΔE00: {formatNum(probeResult.deltaEProcessed, 2)}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              </>
             )}
+
             <div
               className={
                 viewPreset === 'compare' && selectedRoll && selectedUv
-                  ? 'flex flex-col rounded-xl border border-[var(--fp-border)] bg-[var(--fp-panel)] p-2 h-full min-h-[340px]'
+                  ? 'flex flex-col rounded-xl border border-[var(--fp-border)] bg-[var(--fp-panel)] p-2 h-full min-h-[300px]'
                   : ''
               }
             >
               {viewPreset === 'compare' && selectedRoll && selectedUv && (
-                <div className="flex items-center justify-between px-1 pb-1.5 text-xs">
-                  <span className="font-extrabold text-[var(--fp-cyan)]">المعاينة على الرول 3/4</span>
-                  <span className="text-[10px] font-num text-[var(--fp-muted)]">
-                    H {formatNum(selectedRoll.heightM)}m · Ø {formatNum(selectedRoll.diameterCm)}cm
-                  </span>
+                <div className="flex flex-wrap items-center justify-between gap-1 px-1 pb-1.5 text-[11px]">
+                  <span className="font-extrabold text-[var(--fp-cyan)]">3. الرول 3D</span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setInspectSpinDeg((d) => (d + 45) % 360)}
+                      className="flex items-center gap-0.5 rounded border border-[var(--fp-border)] px-1.5 py-0.5 text-[10px] hover:border-[var(--fp-gold)]"
+                      title="تدوير الرول للفحص"
+                    >
+                      <RotateCw className="h-2.5 w-2.5" /> تدوير
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applyDisplayMode(effectiveLighting.displayMode === 'accurate' ? 'realistic' : 'accurate')}
+                      className="rounded border border-[var(--fp-border)] px-1.5 py-0.5 text-[10px] hover:border-[var(--fp-cyan)]"
+                    >
+                      {effectiveLighting.displayMode === 'accurate' ? 'محايدة ✓' : 'مطابقة لونية'}
+                    </button>
+                  </div>
                 </div>
               )}
               <div className={viewPreset === 'compare' && selectedRoll && selectedUv ? 'flex-1 min-h-0' : ''}>
@@ -598,19 +922,20 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
                   gallery={gallery}
                   catalog={catalog}
                   viewPreset={viewPreset}
-                  onSelectRoll={(id) => updateGallery((prev) => ({ ...prev, selectedRollId: id }))}
+                  inspectSpinDeg={inspectSpinDeg}
+                  onSelectRoll={(id) => {
+                    setInspectSpinDeg(0);
+                    updateGallery((prev) => ({ ...prev, selectedRollId: id }));
+                  }}
                 />
               </div>
             </div>
           </div>
 
-          {/* Roll Order Strip Cards (user's hero collection only) */}
+          {/* Roll Order Strip Cards */}
           <section className="rounded-2xl border border-[var(--fp-border)] bg-[var(--fp-surface)] p-3 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div
-                data-testid="gallery-roll-count-badge"
-                className="text-xs font-bold text-[var(--fp-gold)]"
-              >
+              <div data-testid="gallery-roll-count-badge" className="text-xs font-bold text-[var(--fp-gold)]">
                 ترتيب الرولات على المنصة (<span className="font-num">{gallery.rolls.length}</span> / {GALLERY_LIMITS.MAX_ROLLS})
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
@@ -712,7 +1037,10 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
                   >
                     <button
                       type="button"
-                      onClick={() => updateGallery((prev) => ({ ...prev, selectedRollId: roll.id }))}
+                      onClick={() => {
+                        setInspectSpinDeg(0);
+                        updateGallery((prev) => ({ ...prev, selectedRollId: roll.id }));
+                      }}
                       className="w-full text-right space-y-1.5"
                     >
                       <img
@@ -726,9 +1054,9 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
                       </div>
                       <div className="text-[10px] text-[var(--fp-muted)] font-num">
                         H {formatNum(roll.heightM)}m · Ø {formatNum(roll.diameterCm)}cm
+                        {roll.sku ? ` · ${roll.sku}` : ''}
                       </div>
                     </button>
-
                     <div className="mt-2 flex items-center justify-between gap-1 border-t border-[var(--fp-border)] pt-1.5">
                       <div className="flex items-center gap-0.5">
                         <button
@@ -736,7 +1064,6 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
                           data-testid={`gallery-move-prev-${idx}`}
                           disabled={idx === 0}
                           onClick={() => handleMoveRoll(idx, -1)}
-                          title="تحريك لبداية الصف"
                           className="grid h-6 w-6 place-items-center rounded border border-[var(--fp-border)] hover:bg-slate-500/10 disabled:opacity-35"
                         >
                           <ChevronRight className="h-3.5 w-3.5" />
@@ -746,7 +1073,6 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
                           data-testid={`gallery-move-next-${idx}`}
                           disabled={idx === gallery.rolls.length - 1}
                           onClick={() => handleMoveRoll(idx, 1)}
-                          title="تحريك لنهاية الصف"
                           className="grid h-6 w-6 place-items-center rounded border border-[var(--fp-border)] hover:bg-slate-500/10 disabled:opacity-35"
                         >
                           <ChevronLeft className="h-3.5 w-3.5" />
@@ -756,7 +1082,6 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
                         <button
                           type="button"
                           onClick={() => handleDuplicateRoll(roll)}
-                          title="نسخ الرول"
                           className="grid h-6 w-6 place-items-center rounded border border-[var(--fp-border)] hover:bg-slate-500/10"
                         >
                           <Copy className="h-3 w-3" />
@@ -764,7 +1089,6 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
                         <button
                           type="button"
                           onClick={() => handleDeleteRoll(roll.id)}
-                          title="حذف الرول"
                           disabled={gallery.rolls.length <= 1}
                           className="grid h-6 w-6 place-items-center rounded border border-red-500/40 text-red-400 hover:bg-red-500/10 disabled:opacity-35"
                         >
@@ -781,7 +1105,7 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
 
         {/* Right Controls Sidebar */}
         <aside className="space-y-3 min-w-0">
-          {/* Showroom Collection & Scene Template Settings */}
+          {/* Showroom Architecture, Floor & Quality */}
           <section className="rounded-2xl border border-[var(--fp-border)] bg-[var(--fp-panel)] p-3.5 space-y-3">
             <div className="flex items-center justify-between border-b border-[var(--fp-border)] pb-2">
               <h2 className="text-xs font-extrabold text-[var(--fp-gold)]">إعدادات المعرض والمنصة</h2>
@@ -808,7 +1132,7 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
             </label>
 
             <div className="space-y-1">
-              <span className="text-[11px] text-[var(--fp-muted)]">قالب العرض المعماري</span>
+              <span className="text-[11px] text-[var(--fp-muted)]">قالب العرض المعماري (4 قوالب)</span>
               <div className="grid grid-cols-1 gap-1.5">
                 {GALLERY_TEMPLATES.map((tpl) => {
                   const active = gallery.template === tpl.id;
@@ -842,9 +1166,7 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
                   value={gallery.rolls.length}
                   onValueChange={(raw) => {
                     const v = Number(raw);
-                    if (raw !== '' && Number.isFinite(v) && v >= 1) {
-                      handleSetRollCount(v);
-                    }
+                    if (raw !== '' && Number.isFinite(v) && v >= 1) handleSetRollCount(v);
                   }}
                   className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-surface)] px-2.5 py-1.5 text-xs font-num"
                 />
@@ -863,62 +1185,193 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
                   onChange={(e) =>
                     updateGallery((prev) => ({ ...prev, spacingCm: Number(e.target.value) }))
                   }
-                  className="w-full accent-[#38BDF8] mt-2"
+                  className="w-full accent-[#38BDF8] mt-1.5"
                 />
               </label>
             </div>
 
-            <div className="space-y-1.5 border-t border-[var(--fp-border)] pt-2 text-xs">
-              <div className="space-y-1">
-                <label className="flex items-center justify-between cursor-pointer">
-                  <span className="font-semibold text-[var(--fp-text)]">
-                    فرش كامل أرضية المعرض من الرول المحدد
-                  </span>
-                  <input
-                    type="checkbox"
-                    data-testid="gallery-toggle-carpet-floor"
-                    checked={Boolean(gallery.carpetFloorFromSelectedRoll)}
-                    onChange={(e) =>
+            {/* Quick Spacing Presets (2/4/8/24 cm) */}
+            <div className="grid grid-cols-4 gap-1">
+              {GALLERY_SPACING_PRESETS.map((sp) => (
+                <button
+                  key={sp.id}
+                  type="button"
+                  data-testid={`gallery-spacing-${sp.cm}`}
+                  onClick={() => updateGallery((prev) => ({ ...prev, spacingCm: sp.cm }))}
+                  className={`rounded border py-1 text-[10px] font-bold ${
+                    Math.round(gallery.spacingCm) === sp.cm
+                      ? 'border-[var(--fp-gold)] bg-amber-500/15 text-[var(--fp-gold)]'
+                      : 'border-[var(--fp-border)] text-[var(--fp-muted)]'
+                  }`}
+                >
+                  {sp.cm}cm
+                </button>
+              ))}
+            </div>
+
+            {/* Floor Carpet Modes (FP14-09) */}
+            <div className="space-y-1.5 border-t border-[var(--fp-border)] pt-2">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="font-bold text-[var(--fp-text)] flex items-center gap-1">
+                  <LayoutGrid className="h-3 w-3 text-[var(--fp-gold)]" />
+                  <span>أرضية المعرض</span>
+                </span>
+                <button
+                  type="button"
+                  data-testid="gallery-carpet-floor-btn"
+                  onClick={() =>
+                    updateGallery((prev) => {
+                      const nextOn = !prev.carpetFloorFromSelectedRoll && prev.floorMode !== 'full';
+                      return {
+                        ...prev,
+                        carpetFloorFromSelectedRoll: nextOn,
+                        floorMode: nextOn ? 'full' : 'showroom',
+                      };
+                    })
+                  }
+                  className="text-[10px] font-semibold text-[var(--fp-cyan)] hover:underline"
+                >
+                  {activeFloorMode === 'full' ? 'إرجاع للرخام' : 'تغطية كاملة'}
+                </button>
+              </div>
+              <div className="grid grid-cols-3 gap-1">
+                {FLOOR_MODES.map((fm) => (
+                  <button
+                    key={fm.id}
+                    type="button"
+                    data-testid={`gallery-floor-mode-${fm.id}`}
+                    onClick={() =>
                       updateGallery((prev) => ({
                         ...prev,
-                        carpetFloorFromSelectedRoll: e.target.checked,
+                        floorMode: fm.id,
+                        carpetFloorFromSelectedRoll: fm.id === 'full',
                       }))
                     }
-                    className="accent-[#F5C451]"
-                  />
-                </label>
-                {gallery.carpetFloorFromSelectedRoll && selectedRoll && selectedUv && (
+                    className={`rounded border py-1 text-[10px] font-semibold ${
+                      activeFloorMode === fm.id
+                        ? 'border-[var(--fp-gold)] bg-amber-500/15 text-[var(--fp-gold)]'
+                        : 'border-[var(--fp-border)] text-[var(--fp-muted)]'
+                    }`}
+                  >
+                    {fm.label}
+                  </button>
+                ))}
+              </div>
+              {activeFloorMode !== 'showroom' && selectedRoll && selectedUv && (
+                <div className="space-y-1">
                   <div
                     data-testid="gallery-carpet-floor-readout"
                     className="rounded-lg border border-[var(--fp-gold)]/30 bg-amber-500/10 px-2 py-1 text-[10px] text-[var(--fp-gold)]"
                   >
                     {selectedRollIsPlain ? (
-                      <span>
-                        مفروش تلقائياً بموكيت سادة متصل «{selectedRoll.name}» بدون تكرار نقشة على كامل أرضية المعرض
-                      </span>
+                      <span>مفروش بموكيت سادة متصل «{selectedRoll.name}»</span>
                     ) : (
                       (() => {
                         const floorUv = computeShowroomFloorUvRepeat(selectedRoll, 52, 38);
                         return (
                           <span>
-                            مفروش تلقائياً بـ «{selectedRoll.name}» · تكرار{' '}
+                            مفروش بـ «{selectedRoll.name}» · وحدة{' '}
                             <span className="font-num" dir="ltr">
-                              {formatNum(floorUv.repeatX, 1)}×{formatNum(floorUv.repeatY, 1)}
+                              {formatNum(selectedUv.repeatWidthCmDisplay)}×{formatNum(selectedUv.repeatLengthCmDisplay)}cm
                             </span>{' '}
-                            (وحدة{' '}
-                            <span className="font-num" dir="ltr">
-                              {formatNum(selectedUv.repeatWidthCmDisplay)}×{formatNum(selectedUv.repeatLengthCmDisplay)} cm
-                            </span>
-                            )
+                            ({formatNum(floorUv.repeatX, 1)}×{formatNum(floorUv.repeatY, 1)})
                           </span>
                         );
                       })()
                     )}
                   </div>
-                )}
+                  <div className="grid grid-cols-4 gap-1">
+                    {ORIENTATION_OPTIONS.map((deg) => (
+                      <button
+                        key={deg}
+                        type="button"
+                        onClick={() => updateGallery((prev) => ({ ...prev, floorRotationDeg: deg }))}
+                        className={`rounded border py-0.5 text-[10px] font-num ${
+                          (gallery.floorRotationDeg ?? 0) === deg
+                            ? 'border-[var(--fp-cyan)] bg-sky-500/15 text-[var(--fp-cyan)]'
+                            : 'border-[var(--fp-border)] text-[var(--fp-muted)]'
+                        }`}
+                      >
+                        {deg}°
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Label Modes, Quality Preset & Camera FOV */}
+            <div className="space-y-1.5 border-t border-[var(--fp-border)] pt-2">
+              <span className="text-[11px] text-[var(--fp-muted)]">وضع التسميات</span>
+              <div className="grid grid-cols-2 gap-1">
+                {LABEL_MODES.map((lm) => (
+                  <button
+                    key={lm.id}
+                    type="button"
+                    data-testid={`gallery-label-mode-${lm.id}`}
+                    onClick={() =>
+                      updateGallery((prev) => ({
+                        ...prev,
+                        labelMode: lm.id,
+                        showMaterialNames: lm.id === 'names' || lm.id === 'numbers',
+                        showCollectionTitle: lm.id !== 'clean',
+                        showHeightIndicator: lm.id === 'names' || lm.id === 'numbers',
+                      }))
+                    }
+                    className={`rounded border py-1 text-[10px] font-bold ${
+                      activeLabelMode === lm.id
+                        ? 'border-[var(--fp-gold)] bg-amber-500/15 text-[var(--fp-gold)]'
+                        : 'border-[var(--fp-border)] text-[var(--fp-muted)]'
+                    }`}
+                  >
+                    {lm.label}
+                  </button>
+                ))}
               </div>
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <label className="space-y-0.5">
+                  <span className="text-[10px] text-[var(--fp-muted)]">دقة وجودة العرض</span>
+                  <select
+                    data-testid="gallery-quality-select"
+                    value={gallery.qualityPreset ?? 'auto'}
+                    onChange={(e) =>
+                      updateGallery((prev) => ({
+                        ...prev,
+                        qualityPreset: e.target.value as GalleryQualityPreset,
+                      }))
+                    }
+                    className="w-full rounded border border-[var(--fp-border)] bg-[var(--fp-surface)] px-2 py-1 text-[11px]"
+                  >
+                    {GALLERY_QUALITY_PRESETS.map((q) => (
+                      <option key={q.id} value={q.id}>
+                        {q.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="space-y-0.5">
+                  <div className="flex justify-between text-[10px]">
+                    <span className="text-[var(--fp-muted)]">عدسة FOV</span>
+                    <span className="font-num">{Math.round(gallery.cameraFovDeg ?? 34)}°</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="24"
+                    max="54"
+                    value={Math.round(gallery.cameraFovDeg ?? 34)}
+                    onChange={(e) =>
+                      updateGallery((prev) => ({ ...prev, cameraFovDeg: Number(e.target.value) }))
+                    }
+                    className="w-full accent-[#38BDF8] mt-1"
+                  />
+                </label>
+              </div>
+            </div>
+
+            {/* Side Decorative Racks (FP14-07) */}
+            <div className="space-y-1.5 border-t border-[var(--fp-border)] pt-2 text-[11px]">
               <label className="flex items-center justify-between cursor-pointer">
-                <span>رولات المعرض الجانبية (خلفية الديكور)</span>
+                <span className="font-semibold">الرولات الجانبية الديكورية</span>
                 <input
                   type="checkbox"
                   data-testid="gallery-toggle-side-decor"
@@ -929,40 +1382,127 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
                   className="accent-[#F5C451]"
                 />
               </label>
-              <label className="flex items-center justify-between cursor-pointer">
-                <span>لوحة عنوان المجموعة</span>
-                <input
-                  type="checkbox"
-                  checked={gallery.showCollectionTitle}
-                  onChange={(e) =>
-                    updateGallery((prev) => ({ ...prev, showCollectionTitle: e.target.checked }))
-                  }
-                  className="accent-[#F5C451]"
-                />
-              </label>
-              <label className="flex items-center justify-between cursor-pointer">
-                <span>مؤشر الارتفاع الجانبي ({formatNum(gallery.rolls[0]?.heightM ?? 4)} متر)</span>
-                <input
-                  type="checkbox"
-                  checked={gallery.showHeightIndicator}
-                  onChange={(e) =>
-                    updateGallery((prev) => ({ ...prev, showHeightIndicator: e.target.checked }))
-                  }
-                  className="accent-[#F5C451]"
-                />
-              </label>
-              <label className="flex items-center justify-between cursor-pointer">
-                <span>تسميات الخامات أسفل المنصة</span>
-                <input
-                  type="checkbox"
-                  checked={gallery.showMaterialNames}
-                  onChange={(e) =>
-                    updateGallery((prev) => ({ ...prev, showMaterialNames: e.target.checked }))
-                  }
-                  className="accent-[#F5C451]"
-                />
-              </label>
+              {gallery.showSideDecorRolls !== false && (
+                <div className="space-y-1.5 rounded-lg border border-[var(--fp-border)] bg-[var(--fp-surface)] p-2">
+                  <div className="flex items-center justify-between gap-2 text-[10px]">
+                    <span className="text-[var(--fp-muted)]">العدد لكل جانب:</span>
+                    <span className="font-num font-bold">{gallery.sideDecorCount ?? 3}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="0"
+                    max="5"
+                    step="1"
+                    value={gallery.sideDecorCount ?? 3}
+                    onChange={(e) =>
+                      updateGallery((prev) => ({ ...prev, sideDecorCount: Number(e.target.value) }))
+                    }
+                    className="w-full accent-[#F5C451]"
+                  />
+                  <div className="flex items-center justify-between text-[10px]">
+                    <span className="text-[var(--fp-muted)]">إضاءة الخلفية:</span>
+                    <span className="font-num">{formatNum(gallery.sideDecorLightIntensity ?? 0.65, 2)}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="0.2"
+                    max="1.4"
+                    step="0.05"
+                    value={gallery.sideDecorLightIntensity ?? 0.65}
+                    onChange={(e) =>
+                      updateGallery((prev) => ({ ...prev, sideDecorLightIntensity: Number(e.target.value) }))
+                    }
+                    className="w-full accent-[#38BDF8]"
+                  />
+                  <div className="grid grid-cols-2 gap-1">
+                    {([
+                      ['neutral', 'ألوان هادئة'],
+                      ['catalog', 'من المجموعة'],
+                    ] as const).map(([m, lbl]) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => updateGallery((prev) => ({ ...prev, sideDecorPaletteMode: m }))}
+                        className={`rounded border py-0.5 text-[10px] font-bold ${
+                          (gallery.sideDecorPaletteMode ?? 'neutral') === m
+                            ? 'border-[var(--fp-gold)] bg-amber-500/15 text-[var(--fp-gold)]'
+                            : 'border-[var(--fp-border)] text-[var(--fp-muted)]'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
+          </section>
+
+          {/* Lighting & Color Fidelity Controls (FP14-03) */}
+          <section className="rounded-2xl border border-[var(--fp-border)] bg-[var(--fp-panel)] p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between border-b border-[var(--fp-border)] pb-1.5">
+              <h2 className="flex items-center gap-1.5 text-xs font-extrabold text-[var(--fp-gold)]">
+                <SunMedium className="h-3.5 w-3.5" />
+                <span>الإضاءة ودقة الألوان</span>
+              </h2>
+              <button
+                type="button"
+                data-testid="gallery-neutral-light-btn"
+                onClick={() => applyDisplayMode(effectiveLighting.displayMode === 'accurate' ? 'realistic' : 'accurate')}
+                className="text-[10px] font-bold text-[var(--fp-cyan)] hover:underline"
+              >
+                {effectiveLighting.displayMode === 'accurate' ? 'العودة للواقعي' : 'مطابقة لونية'}
+              </button>
+            </div>
+            <label className="flex items-center justify-between text-[11px] cursor-pointer">
+              <span>حفظ اللون الأصلي للخامة</span>
+              <input
+                type="checkbox"
+                checked={effectiveLighting.preserveOriginalColor}
+                onChange={(e) => updateLightingPatch({ preserveOriginalColor: e.target.checked })}
+                className="accent-[#F5C451]"
+              />
+            </label>
+            {(
+              [
+                ['exposure', 'التعريض (Exposure)', 0.6, 1.4, 0.02],
+                ['ambientIntensity', 'المحيطية (Ambient)', 0.1, 1.4, 0.04],
+                ['directIntensity', 'المباشرة (Direct)', 0.0, 1.8, 0.05],
+                ['envIntensity', 'البيئة (Env)', 0.0, 0.8, 0.02],
+                ['contrast', 'التباين (Contrast)', 0.8, 1.35, 0.02],
+              ] as const
+            ).map(([key, label, min, max, step]) => (
+              <label key={key} className="block space-y-0.5 text-[10px]">
+                <div className="flex justify-between">
+                  <span className="text-[var(--fp-muted)]">{label}</span>
+                  <span className="font-num">{formatNum(effectiveLighting[key], 2)}</span>
+                </div>
+                <input
+                  type="range"
+                  min={min}
+                  max={max}
+                  step={step}
+                  value={effectiveLighting[key]}
+                  onChange={(e) => updateLightingPatch({ [key]: Number(e.target.value) })}
+                  className="w-full accent-[#F5C451]"
+                />
+              </label>
+            ))}
+            <label className="block space-y-0.5 text-[10px]">
+              <div className="flex justify-between">
+                <span className="text-[var(--fp-muted)]">حرارة الضوء (Kelvin)</span>
+                <span className="font-num">{effectiveLighting.temperatureK} K</span>
+              </div>
+              <input
+                type="range"
+                min="3200"
+                max="7000"
+                step="100"
+                value={effectiveLighting.temperatureK}
+                onChange={(e) => updateLightingPatch({ temperatureK: Number(e.target.value) })}
+                className="w-full accent-[#38BDF8]"
+              />
+            </label>
           </section>
 
           {/* Selected Roll Inspector */}
@@ -985,7 +1525,7 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
               </div>
 
               <label className="flex items-center justify-between rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] cursor-pointer">
-                <span className="font-bold text-emerald-300">نمط موكيت سادة (تغليف متصل بدون تكرار)</span>
+                <span className="font-bold text-emerald-300">نمط موكيت سادة متصل</span>
                 <input
                   type="checkbox"
                   data-testid="gallery-plain-carpet-toggle"
@@ -1001,23 +1541,32 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
                 />
               </label>
 
-              <label className="block space-y-1">
-                <span className="text-[11px] text-[var(--fp-muted)]">اسم الخامة على الرول</span>
-                <input
-                  type="text"
-                  value={selectedRoll.name}
-                  onChange={(e) =>
-                    updateSelectedRoll((r) => ({ ...r, name: e.target.value }))
-                  }
-                  className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-surface)] px-2.5 py-1.5 text-xs"
-                />
-              </label>
+              <div className="grid grid-cols-[1fr_92px] gap-1.5">
+                <label className="block space-y-1">
+                  <span className="text-[10px] text-[var(--fp-muted)]">اسم الخامة</span>
+                  <input
+                    type="text"
+                    value={selectedRoll.name}
+                    onChange={(e) => updateSelectedRoll((r) => ({ ...r, name: e.target.value }))}
+                    className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-surface)] px-2 py-1 text-xs"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="text-[10px] text-[var(--fp-muted)]">كود SKU</span>
+                  <input
+                    type="text"
+                    value={selectedRoll.sku ?? ''}
+                    placeholder="FL-201"
+                    onChange={(e) => updateSelectedRoll((r) => ({ ...r, sku: e.target.value }))}
+                    className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-surface)] px-2 py-1 text-xs font-num"
+                  />
+                </label>
+              </div>
 
-              {/* Replace Material Image Actions (preserves roll height, diameter, position & resets crop) */}
               <div className="grid grid-cols-2 gap-1.5">
                 <label
                   data-testid="gallery-replace-image-btn"
-                  className="flex cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-[var(--fp-cyan)]/50 bg-sky-500/10 px-2 py-1.5 text-[11px] font-bold text-[var(--fp-cyan)] hover:bg-sky-500/20"
+                  className="flex cursor-pointer items-center justify-center gap-1 rounded-lg border border-[var(--fp-cyan)]/50 bg-sky-500/10 px-2 py-1.5 text-[11px] font-bold text-[var(--fp-cyan)] hover:bg-sky-500/20"
                 >
                   <ImagePlus className="h-3.5 w-3.5" />
                   <span>استبدال الصورة</span>
@@ -1033,17 +1582,49 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
                   type="button"
                   data-testid="gallery-replace-catalog-btn"
                   onClick={() => setCatalogPickerMode('replace')}
-                  className="flex items-center justify-center gap-1.5 rounded-lg border border-[var(--fp-border)] px-2 py-1.5 text-[11px] font-semibold hover:border-[var(--fp-gold)]"
+                  className="flex items-center justify-center gap-1 rounded-lg border border-[var(--fp-border)] px-2 py-1.5 text-[11px] font-semibold hover:border-[var(--fp-gold)]"
                 >
                   <Layers className="h-3.5 w-3.5 text-[var(--fp-gold)]" />
-                  <span>تبديل من الكتالوج</span>
+                  <span>من الكتالوج</span>
                 </button>
               </div>
 
-              {/* Built-in 5 wavy designs quick swap (uses unified pipeline to reset crop & compute ratio) */}
+              {/* Floral / Botanical High-Detail Quick Swap (FP14) */}
               <div className="space-y-1">
-                <span className="text-[11px] text-[var(--fp-muted)]">تبديل سريع بتصاميم الموج الافتراضية</span>
+                <span className="text-[10px] text-[var(--fp-muted)]">تصاميم أوراق عالية الدقة (FP14)</span>
                 <div className="grid grid-cols-5 gap-1">
+                  {GALLERY_FLORAL_DESIGNS.map((des) => (
+                    <button
+                      key={des.id}
+                      type="button"
+                      data-testid={`gallery-quick-design-${des.id}`}
+                      onClick={() =>
+                        void applySourceToRollById(selectedRoll.id, {
+                          name: des.name,
+                          imageUrl: des.imageUrl,
+                          sku: des.sku,
+                          colorCode: des.colorCode,
+                          catalogItemId: null,
+                          isPlainCarpet: false,
+                        })
+                      }
+                      title={des.name}
+                      className={`overflow-hidden rounded border ${
+                        selectedRoll.imageUrl === des.imageUrl
+                          ? 'border-[var(--fp-gold)] ring-1 ring-[var(--fp-gold)]'
+                          : 'border-[var(--fp-border)]'
+                      }`}
+                    >
+                      <img src={des.imageUrl} alt={des.name} className="h-8 w-full object-cover" />
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Wave Designs + Ribbed Plain Swatch Quick Swap */}
+              <div className="space-y-1">
+                <span className="text-[10px] text-[var(--fp-muted)]">تصاميم موج + عينة سادة</span>
+                <div className="grid grid-cols-6 gap-1">
                   {GALLERY_DEFAULT_DESIGNS.map((des) => (
                     <button
                       key={des.id}
@@ -1064,14 +1645,33 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
                           : 'border-[var(--fp-border)]'
                       }`}
                     >
-                      <img
-                        src={des.imageUrl}
-                        alt={des.name}
-                        className="h-8 w-full object-cover"
-                        referrerPolicy="no-referrer"
-                      />
+                      <img src={des.imageUrl} alt={des.name} className="h-7 w-full object-cover" />
                     </button>
                   ))}
+                  <button
+                    type="button"
+                    data-testid="gallery-quick-design-plain-ref"
+                    onClick={() =>
+                      void applySourceToRollById(selectedRoll.id, {
+                        name: GALLERY_PLAIN_REFERENCE_SWATCH.name,
+                        imageUrl: GALLERY_PLAIN_REFERENCE_SWATCH.imageUrl,
+                        catalogItemId: null,
+                        isPlainCarpet: true,
+                      })
+                    }
+                    title={GALLERY_PLAIN_REFERENCE_SWATCH.name}
+                    className={`overflow-hidden rounded border ${
+                      selectedRoll.imageUrl === GALLERY_PLAIN_REFERENCE_SWATCH.imageUrl
+                        ? 'border-emerald-400 ring-1 ring-emerald-400'
+                        : 'border-[var(--fp-border)]'
+                    }`}
+                  >
+                    <img
+                      src={GALLERY_PLAIN_REFERENCE_SWATCH.imageUrl}
+                      alt={GALLERY_PLAIN_REFERENCE_SWATCH.name}
+                      className="h-7 w-full object-cover"
+                    />
+                  </button>
                 </div>
               </div>
 
@@ -1084,9 +1684,7 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
                     onValueChange={(raw) => {
                       const v = Number(raw);
                       if (raw !== '' && Number.isFinite(v) && v >= GALLERY_LIMITS.MIN_HEIGHT_M) {
-                        updateSelectedRoll((r) =>
-                          applyRollRepeatUpdate(r, { heightM: v }),
-                        );
+                        updateSelectedRoll((r) => applyRollRepeatUpdate(r, { heightM: v }));
                       }
                     }}
                     className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-surface)] px-2.5 py-1.5 text-xs font-num"
@@ -1112,18 +1710,17 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
                 </label>
               </div>
 
-              {/* Linked Scale Mode: repeat_cm vs repeat_count (Hidden for Seamless Plain Carpet) */}
               {selectedRollIsPlain ? (
                 <div
                   data-testid="gallery-plain-carpet-controls"
                   className="space-y-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-2.5"
                 >
                   <div className="text-[11px] font-bold text-emerald-300">
-                    تغليف متصل بدون تكرار نقشة (Seamless Continuous Plain Surface)
+                    تغليف متصل بدون تكرار نقشة
                   </div>
                   <label className="block space-y-1">
                     <div className="flex justify-between text-[11px]">
-                      <span className="text-[var(--fp-muted)]">مقياس نعومة نسيج السادة</span>
+                      <span className="text-[var(--fp-muted)]">مقياس نعومة النسيج</span>
                       <span className="font-num text-[var(--fp-gold)]">
                         {formatNum(selectedRoll.plainCarpetScale ?? 1, 2)}×
                       </span>
@@ -1151,13 +1748,11 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
                     <button
                       type="button"
                       data-testid="gallery-mode-count"
-                      onClick={() =>
-                        updateSelectedRoll((r) => applyRollRepeatUpdate(r, { scaleMode: 'repeat_count' }))
-                      }
+                      onClick={() => updateSelectedRoll((r) => applyRollRepeatUpdate(r, { scaleMode: 'repeat_count' }))}
                       className={`rounded-md py-1 text-[11px] font-bold ${
                         selectedRoll.scaleMode === 'repeat_count'
                           ? 'bg-[#0E7490] text-white'
-                          : 'text-[var(--fp-muted)] hover:text-[var(--fp-text)]'
+                          : 'text-[var(--fp-muted)]'
                       }`}
                     >
                       بعدد التكرارات
@@ -1165,25 +1760,22 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
                     <button
                       type="button"
                       data-testid="gallery-mode-cm"
-                      onClick={() =>
-                        updateSelectedRoll((r) => applyRollRepeatUpdate(r, { scaleMode: 'repeat_cm' }))
-                      }
+                      onClick={() => updateSelectedRoll((r) => applyRollRepeatUpdate(r, { scaleMode: 'repeat_cm' }))}
                       className={`rounded-md py-1 text-[11px] font-bold ${
                         selectedRoll.scaleMode === 'repeat_cm'
                           ? 'bg-[#0E7490] text-white'
-                          : 'text-[var(--fp-muted)] hover:text-[var(--fp-text)]'
+                          : 'text-[var(--fp-muted)]'
                       }`}
                     >
-                      بالمقاس الفعلي (cm)
+                      بالمقاس (cm)
                     </button>
                   </div>
-
                   {selectedRoll.scaleMode === 'repeat_count' ? (
                     <label className="block space-y-1">
                       <div className="flex justify-between text-[11px]">
-                        <span className="text-[var(--fp-muted)]">عدد التكرارات على ارتفاع الرول</span>
+                        <span className="text-[var(--fp-muted)]">التكرارات رأسياً</span>
                         <span className="font-num text-[var(--fp-gold)]">
-                          {formatNum(selectedUv.verticalRepeats)} تكرار
+                          {formatNum(selectedUv.verticalRepeats)}
                         </span>
                       </div>
                       <EnglishNumberInput
@@ -1192,9 +1784,7 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
                         onValueChange={(raw) => {
                           const v = Number(raw);
                           if (raw !== '' && Number.isFinite(v) && v >= 0.25) {
-                            updateSelectedRoll((r) =>
-                              applyRollRepeatUpdate(r, { repeatCountVertical: v }),
-                            );
+                            updateSelectedRoll((r) => applyRollRepeatUpdate(r, { repeatCountVertical: v }));
                           }
                         }}
                         className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2.5 py-1.5 text-xs font-num"
@@ -1203,32 +1793,28 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
                   ) : (
                     <div className="grid grid-cols-2 gap-2">
                       <label className="space-y-1">
-                        <span className="text-[10px] text-[var(--fp-muted)]">عرض الوحدة الأساسي (cm)</span>
+                        <span className="text-[10px] text-[var(--fp-muted)]">عرض الوحدة (cm)</span>
                         <EnglishNumberInput
                           data-testid="gallery-repeat-width-input"
                           value={selectedRoll.repeatWidthCm}
                           onValueChange={(raw) => {
                             const v = Number(raw);
                             if (raw !== '' && Number.isFinite(v) && v >= 10) {
-                              updateSelectedRoll((r) =>
-                                applyRollRepeatUpdate(r, { repeatWidthCm: v }),
-                              );
+                              updateSelectedRoll((r) => applyRollRepeatUpdate(r, { repeatWidthCm: v }));
                             }
                           }}
                           className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2 py-1 text-xs font-num"
                         />
                       </label>
                       <label className="space-y-1">
-                        <span className="text-[10px] text-[var(--fp-muted)]">طول الوحدة الأساسي (cm)</span>
+                        <span className="text-[10px] text-[var(--fp-muted)]">طول الوحدة (cm)</span>
                         <EnglishNumberInput
                           data-testid="gallery-repeat-length-input"
                           value={selectedRoll.repeatLengthCm}
                           onValueChange={(raw) => {
                             const v = Number(raw);
                             if (raw !== '' && Number.isFinite(v) && v >= 10) {
-                              updateSelectedRoll((r) =>
-                                applyRollRepeatUpdate(r, { repeatLengthCm: v }),
-                              );
+                              updateSelectedRoll((r) => applyRollRepeatUpdate(r, { repeatLengthCm: v }));
                             }
                           }}
                           className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] px-2 py-1 text-xs font-num"
@@ -1236,21 +1822,14 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
                       </label>
                     </div>
                   )}
-
-                  <div className="flex items-center justify-between text-[11px] text-[var(--fp-muted)]">
+                  <div className="flex items-center justify-between text-[10px] text-[var(--fp-muted)]">
                     <span data-testid="gallery-effective-unit-readout" className="font-num">
-                      الفعلي: {formatNum(selectedUv.repeatWidthCmDisplay)}×{formatNum(selectedUv.repeatLengthCmDisplay)} cm ({formatNum(selectedUv.verticalRepeats)} رأسياً)
+                      الفعلي: {formatNum(selectedUv.repeatWidthCmDisplay)}×{formatNum(selectedUv.repeatLengthCmDisplay)} cm
                     </span>
                     <button
                       type="button"
-                      onClick={() =>
-                        updateSelectedRoll((r) =>
-                          applyRollRepeatUpdate(r, { aspectLocked: !r.aspectLocked }),
-                        )
-                      }
-                      className={`font-semibold ${
-                        selectedRoll.aspectLocked ? 'text-[var(--fp-gold)]' : 'text-[var(--fp-muted)]'
-                      }`}
+                      onClick={() => updateSelectedRoll((r) => applyRollRepeatUpdate(r, { aspectLocked: !r.aspectLocked }))}
+                      className={selectedRoll.aspectLocked ? 'text-[var(--fp-gold)] font-bold' : ''}
                     >
                       {selectedRoll.aspectLocked ? 'تناسب مقفل' : 'حر'}
                     </button>
@@ -1259,51 +1838,295 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
               )}
 
               {/* Pattern Orientation 0/90/180/270 */}
-              <div className="space-y-1">
-                <span className="text-[11px] text-[var(--fp-muted)]">اتجاه النقشة</span>
-                <div className="grid grid-cols-4 gap-1">
-                  {ORIENTATION_OPTIONS.map((deg) => (
-                    <button
-                      key={deg}
-                      type="button"
-                      data-testid={`gallery-orient-${deg}`}
-                      onClick={() =>
-                        updateSelectedRoll((r) => applyRollOrientationUpdate(r, deg))
-                      }
-                      className={`rounded-md border py-1 text-xs font-num font-bold ${
-                        selectedRoll.orientationDeg === deg
-                          ? 'border-[var(--fp-gold)] bg-amber-500/15 text-[var(--fp-gold)]'
-                          : 'border-[var(--fp-border)] text-[var(--fp-muted)]'
-                      }`}
-                    >
-                      {deg}°
-                    </button>
-                  ))}
-                </div>
+              <div className="grid grid-cols-4 gap-1">
+                {ORIENTATION_OPTIONS.map((deg) => (
+                  <button
+                    key={deg}
+                    type="button"
+                    data-testid={`gallery-orient-${deg}`}
+                    onClick={() => updateSelectedRoll((r) => applyRollOrientationUpdate(r, deg))}
+                    className={`rounded-md border py-1 text-xs font-num font-bold ${
+                      selectedRoll.orientationDeg === deg
+                        ? 'border-[var(--fp-gold)] bg-amber-500/15 text-[var(--fp-gold)]'
+                        : 'border-[var(--fp-border)] text-[var(--fp-muted)]'
+                    }`}
+                  >
+                    {deg}°
+                  </button>
+                ))}
               </div>
 
-              {/* Wrap Start Angle (seam at back at 0 deg) */}
-              <label className="block space-y-1">
-                <div className="flex justify-between text-[11px]">
-                  <span className="text-[var(--fp-muted)]">زاوية بدء اللف (الوصلة خلفية عند 0°)</span>
-                  <span className="font-num text-[var(--fp-cyan)]">{Math.round(selectedRoll.wrapStartAngleDeg)}°</span>
-                </div>
-                <input
-                  type="range"
-                  min="-180"
-                  max="180"
-                  step="5"
-                  value={Math.round(selectedRoll.wrapStartAngleDeg)}
-                  onChange={(e) =>
-                    updateSelectedRoll((r) => ({ ...r, wrapStartAngleDeg: Number(e.target.value) }))
-                  }
-                  className="w-full accent-[#38BDF8]"
-                />
-              </label>
+              {/* Roll Surface & Realism Sliders (FP14-05) */}
+              <div className="space-y-1.5 border-t border-[var(--fp-border)] pt-2 text-[10px]">
+                <label className="block space-y-0.5">
+                  <div className="flex justify-between">
+                    <span className="text-[var(--fp-muted)]">تدوير الفحص المباشر (مؤقت)</span>
+                    <span className="font-num text-[var(--fp-cyan)]">{inspectSpinDeg}°</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="-180"
+                    max="180"
+                    step="5"
+                    value={inspectSpinDeg}
+                    onChange={(e) => setInspectSpinDeg(Number(e.target.value))}
+                    className="w-full accent-[#38BDF8]"
+                  />
+                </label>
+                <label className="block space-y-0.5">
+                  <div className="flex justify-between">
+                    <span className="text-[var(--fp-muted)]">زاوية بدء اللف</span>
+                    <span className="font-num">{Math.round(selectedRoll.wrapStartAngleDeg)}°</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="-180"
+                    max="180"
+                    step="5"
+                    value={Math.round(selectedRoll.wrapStartAngleDeg)}
+                    onChange={(e) =>
+                      updateSelectedRoll((r) => ({ ...r, wrapStartAngleDeg: Number(e.target.value) }))
+                    }
+                    className="w-full accent-[#F5C451]"
+                  />
+                </label>
+                <label className="block space-y-0.5">
+                  <div className="flex justify-between">
+                    <span className="text-[var(--fp-muted)]">تظليل حواف الأسطوانة</span>
+                    <span className="font-num">{formatNum(selectedRoll.edgeShadeIntensity ?? 0.44, 2)}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="0"
+                    max="1"
+                    step="0.05"
+                    value={selectedRoll.edgeShadeIntensity ?? 0.44}
+                    onChange={(e) =>
+                      updateSelectedRoll((r) => ({ ...r, edgeShadeIntensity: Number(e.target.value) }))
+                    }
+                    className="w-full accent-[#F5C451]"
+                  />
+                </label>
+                <label className="block space-y-0.5">
+                  <div className="flex justify-between">
+                    <span className="text-[var(--fp-muted)]">عمق الوبرة (Pile)</span>
+                    <span className="font-num">{formatNum(selectedRoll.pileIntensity ?? 0.55, 2)}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="0"
+                    max="1.5"
+                    step="0.05"
+                    value={selectedRoll.pileIntensity ?? 0.55}
+                    onChange={(e) =>
+                      updateSelectedRoll((r) => ({ ...r, pileIntensity: Number(e.target.value) }))
+                    }
+                    className="w-full accent-[#10B981]"
+                  />
+                </label>
+                <label className="block space-y-0.5">
+                  <div className="flex justify-between">
+                    <span className="text-[var(--fp-muted)]">حدة التفاصيل الدقيقة</span>
+                    <span className="font-num">{formatNum(selectedRoll.detailSharpness ?? 0, 2)}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="0"
+                    max="1"
+                    step="0.05"
+                    value={selectedRoll.detailSharpness ?? 0}
+                    onChange={(e) =>
+                      updateSelectedRoll((r) => ({ ...r, detailSharpness: Number(e.target.value) }))
+                    }
+                    className="w-full accent-[#38BDF8]"
+                  />
+                </label>
+              </div>
             </section>
           )}
         </aside>
       </div>
+
+      {/* Commercial Export Dialog (FP14-11) */}
+      {exportOpen && (
+        <div
+          data-testid="gallery-export-modal"
+          className="fixed inset-0 z-50 grid place-items-center bg-black/75 p-4"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-[var(--fp-border)] bg-[var(--fp-panel)] p-4 space-y-3 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-[var(--fp-border)] pb-2">
+              <h3 className="flex items-center gap-1.5 text-sm font-extrabold text-[var(--fp-gold)]">
+                <Camera className="h-4 w-4" />
+                <span>تصدير لقطة المعرض الاحترافية</span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => setExportOpen(false)}
+                className="rounded p-1 hover:bg-slate-500/15"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-3 gap-1.5">
+              {(['png', 'jpeg', 'webp'] as const).map((fmt) => (
+                <button
+                  key={fmt}
+                  type="button"
+                  data-testid={`export-fmt-${fmt}`}
+                  onClick={() => setExportFormat(fmt)}
+                  className={`rounded-lg border py-1.5 text-xs font-bold uppercase ${
+                    exportFormat === fmt
+                      ? 'border-[var(--fp-gold)] bg-amber-500/15 text-[var(--fp-gold)]'
+                      : 'border-[var(--fp-border)] text-[var(--fp-muted)]'
+                  }`}
+                >
+                  {fmt}
+                </button>
+              ))}
+            </div>
+
+            <div className="space-y-1">
+              <span className="text-[11px] text-[var(--fp-muted)]">الدقة</span>
+              <div className="grid grid-cols-5 gap-1">
+                {GALLERY_EXPORT_RESOLUTIONS.map((r) => (
+                  <button
+                    key={r.id}
+                    type="button"
+                    data-testid={`export-res-${r.id}`}
+                    onClick={() => setExportResId(r.id)}
+                    className={`rounded border py-1 text-[10px] font-bold ${
+                      exportResId === r.id
+                        ? 'border-[var(--fp-cyan)] bg-sky-500/15 text-[var(--fp-cyan)]'
+                        : 'border-[var(--fp-border)] text-[var(--fp-muted)]'
+                    }`}
+                  >
+                    {r.label}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => setExportResId('custom')}
+                  className={`rounded border py-1 text-[10px] font-bold ${
+                    exportResId === 'custom'
+                      ? 'border-[var(--fp-cyan)] bg-sky-500/15 text-[var(--fp-cyan)]'
+                      : 'border-[var(--fp-border)] text-[var(--fp-muted)]'
+                  }`}
+                >
+                  مخصص
+                </button>
+              </div>
+            </div>
+
+            {exportResId === 'custom' ? (
+              <div className="grid grid-cols-2 gap-2">
+                <label className="space-y-0.5 text-[10px]">
+                  <span>العرض (px)</span>
+                  <EnglishNumberInput
+                    value={exportCustomW}
+                    onValueChange={(raw) => {
+                      const v = Number(raw);
+                      if (Number.isFinite(v) && v >= 320) setExportCustomW(Math.round(v));
+                    }}
+                    className="w-full rounded border border-[var(--fp-border)] bg-[var(--fp-surface)] px-2 py-1 text-xs font-num"
+                  />
+                </label>
+                <label className="space-y-0.5 text-[10px]">
+                  <span>الارتفاع (px)</span>
+                  <EnglishNumberInput
+                    value={exportCustomH}
+                    onValueChange={(raw) => {
+                      const v = Number(raw);
+                      if (Number.isFinite(v) && v >= 320) setExportCustomH(Math.round(v));
+                    }}
+                    className="w-full rounded border border-[var(--fp-border)] bg-[var(--fp-surface)] px-2 py-1 text-xs font-num"
+                  />
+                </label>
+              </div>
+            ) : (
+              <div className="space-y-1">
+                <span className="text-[11px] text-[var(--fp-muted)]">نسبة الأبعاد</span>
+                <div className="grid grid-cols-5 gap-1">
+                  {GALLERY_EXPORT_ASPECTS.map((a) => (
+                    <button
+                      key={a.id}
+                      type="button"
+                      data-testid={`export-aspect-${a.id}`}
+                      onClick={() => setExportAspectId(a.id)}
+                      className={`rounded border py-1 text-[10px] font-num font-bold ${
+                        exportAspectId === a.id
+                          ? 'border-[var(--fp-gold)] bg-amber-500/15 text-[var(--fp-gold)]'
+                          : 'border-[var(--fp-border)] text-[var(--fp-muted)]'
+                      }`}
+                    >
+                      {a.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="space-y-1.5 border-t border-[var(--fp-border)] pt-2 text-[11px]">
+              <div className="grid grid-cols-2 gap-1">
+                {LABEL_MODES.map((lm) => (
+                  <button
+                    key={lm.id}
+                    type="button"
+                    onClick={() => setExportLabelMode(lm.id)}
+                    className={`rounded border py-1 text-[10px] font-bold ${
+                      exportLabelMode === lm.id
+                        ? 'border-[var(--fp-cyan)] bg-sky-500/15 text-[var(--fp-cyan)]'
+                        : 'border-[var(--fp-border)] text-[var(--fp-muted)]'
+                    }`}
+                  >
+                    {lm.label}
+                  </button>
+                ))}
+              </div>
+              <label className="flex items-center justify-between cursor-pointer">
+                <span>صورة نظيفة تماماً (بدون نصوص)</span>
+                <input type="checkbox" checked={exportCleanMode} onChange={(e) => setExportCleanMode(e.target.checked)} className="accent-[#F5C451]" />
+              </label>
+              <label className="flex items-center justify-between cursor-pointer">
+                <span>تضمين كود SKU والمقاسات</span>
+                <input
+                  type="checkbox"
+                  checked={exportIncludeSku}
+                  onChange={(e) => {
+                    setExportIncludeSku(e.target.checked);
+                    setExportIncludeDims(e.target.checked);
+                  }}
+                  className="accent-[#F5C451]"
+                />
+              </label>
+              <div className="grid grid-cols-[1fr_auto] gap-2 items-center">
+                <input
+                  type="text"
+                  value={exportWatermark}
+                  placeholder="علامة مائية اختيارية (مثال: اسم المعرض)"
+                  onChange={(e) => setExportWatermark(e.target.value)}
+                  className="w-full rounded border border-[var(--fp-border)] bg-[var(--fp-surface)] px-2 py-1 text-[11px]"
+                />
+                <label className="cursor-pointer rounded border border-[var(--fp-border)] px-2 py-1 text-[10px] font-bold hover:border-[var(--fp-gold)]">
+                  <span>{exportLogoUrl ? 'تغيير الشعار' : 'رفع شعار'}</span>
+                  <input type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={handleUploadExportLogo} />
+                </label>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              data-testid="export-confirm-btn"
+              disabled={exportBusy}
+              onClick={() => void handleCommercialExport()}
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#10B981] py-2 text-xs font-extrabold text-[#080F1D] hover:brightness-105 disabled:opacity-50"
+            >
+              <Eye className="h-3.5 w-3.5" />
+              <span>{exportBusy ? 'جارٍ التصيير والتصدير…' : 'تصدير وتحميل الصورة الآن'}</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {selectedRoll && selectedUv && (
         <FlatRepeatPreviewModal

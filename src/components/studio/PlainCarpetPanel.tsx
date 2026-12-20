@@ -21,6 +21,7 @@ import {
   analyzePlainCarpetSwatch,
   buildPlainCarpetSurface,
   createDefaultPlainCarpetConfig,
+  detectDirectStretchInflation,
   PlainCarpetSwatchAnalysis,
   resolvePlainCarpetConfig,
   resolvePlainCarpetPileAngleDeg,
@@ -45,6 +46,8 @@ export interface PlainCarpetCatalogSavePayload {
 interface PlainCarpetPanelProps {
   activeLayer: MaterialLayerConfig;
   catalog: CatalogItem[];
+  roomWidthM?: number;
+  roomLengthM?: number;
   onUpdateLayer: (patch: Partial<MaterialLayerConfig>, recordHistory?: boolean) => void;
   onOpenCropRectify: () => void;
   onSavePlainCarpetToCatalog: (payload: PlainCarpetCatalogSavePayload) => Promise<void> | void;
@@ -55,6 +58,8 @@ const PILE_ANGLE_PRESETS = [0, 90, 180, 270] as const;
 export function PlainCarpetPanel({
   activeLayer,
   catalog,
+  roomWidthM = 6,
+  roomLengthM = 5,
   onUpdateLayer,
   onOpenCropRectify,
   onSavePlainCarpetToCatalog,
@@ -62,6 +67,14 @@ export function PlainCarpetPanel({
   const cfg = useMemo(() => resolvePlainCarpetConfig(activeLayer), [activeLayer]);
   const [swatchImg, setSwatchImg] = useState<HTMLImageElement | null>(null);
   const [saveOpen, setSaveOpen] = useState(false);
+  const [showCompare100, setShowCompare100] = useState(false);
+  const directCompareRef = useRef<HTMLCanvasElement | null>(null);
+  const naturalCompareRef = useRef<HTMLCanvasElement | null>(null);
+
+  const inflationWarning = useMemo(
+    () => detectDirectStretchInflation(cfg, roomWidthM, roomLengthM),
+    [cfg, roomWidthM, roomLengthM],
+  );
 
   const matchedCatalog = useMemo(
     () => catalog.find((c) => c.id === activeLayer.catalogItemId) ?? null,
@@ -146,6 +159,42 @@ export function PlainCarpetPanel({
       ctx.drawImage(swatchImg, 0, 0, canvas.width, canvas.height);
     }
   }, [swatchImg, cfg]);
+
+  useEffect(() => {
+    if (!showCompare100 || !swatchImg) return;
+    const natEl = naturalCompareRef.current;
+    const dirEl = directCompareRef.current;
+    if (natEl) {
+      const nCtx = natEl.getContext('2d');
+      const natSurf = buildPlainCarpetSurface(
+        swatchImg,
+        { ...cfg, stretchMode: 'texture_preserving' },
+        roomWidthM,
+        roomLengthM,
+        360,
+        360,
+      );
+      if (nCtx && natSurf) {
+        nCtx.clearRect(0, 0, natEl.width, natEl.height);
+        nCtx.drawImage(natSurf, 0, 0, natEl.width, natEl.height);
+      }
+    }
+    if (dirEl) {
+      const dCtx = dirEl.getContext('2d');
+      const dirSurf = buildPlainCarpetSurface(
+        swatchImg,
+        { ...cfg, stretchMode: 'direct_stretch' },
+        roomWidthM,
+        roomLengthM,
+        360,
+        360,
+      );
+      if (dCtx && dirSurf) {
+        dCtx.clearRect(0, 0, dirEl.width, dirEl.height);
+        dCtx.drawImage(dirSurf, 0, 0, dirEl.width, dirEl.height);
+      }
+    }
+  }, [showCompare100, swatchImg, cfg, roomWidthM, roomLengthM]);
 
   const updateCfg = (patch: Partial<PlainCarpetConfig>, recordHistory = false) => {
     onUpdateLayer(
@@ -377,6 +426,70 @@ export function PlainCarpetPanel({
           </div>
         )}
 
+        {inflationWarning.inflated && (
+          <div
+            data-testid="plain-stretch-inflation-warning"
+            className="flex items-start gap-1.5 rounded border border-amber-500/45 bg-amber-500/10 p-1.5 text-[9.5px] text-amber-300"
+          >
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span>
+              تحذير: نسبة تكبير العينة المباشرة مرتفعة (
+              <span className="font-num" dir="ltr">
+                {inflationWarning.maxAxisFactor}×
+              </span>
+              ) وقد تضخم حلقات الخيوط؛ يُنصح بوضع «التمدد الطبيعي المتجانس».
+            </span>
+          </div>
+        )}
+
+        <button
+          type="button"
+          data-testid="plain-compare-100-toggle"
+          onClick={() => setShowCompare100((v) => !v)}
+          className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] py-1 text-[10px] font-semibold text-[var(--fp-cyan)] hover:border-[var(--fp-cyan)]"
+        >
+          {showCompare100 ? 'إخفاء مقارنة النسيج 100%' : 'مقارنة 100%: الأصل / الطبيعي / المباشر'}
+        </button>
+
+        {showCompare100 && (
+          <div
+            data-testid="plain-compare-100-grid"
+            className="grid grid-cols-3 gap-1.5 rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] p-1.5"
+          >
+            <div className="space-y-0.5">
+              <div className="h-16 overflow-hidden rounded border border-white/10 bg-slate-900">
+                {activeLayer.textureUrl ? (
+                  <img
+                    src={activeLayer.textureUrl}
+                    alt="الأصل"
+                    className="h-full w-full object-cover"
+                    referrerPolicy="no-referrer"
+                  />
+                ) : null}
+              </div>
+              <div className="text-center text-[8.5px] text-[var(--fp-muted)]">الأصل</div>
+            </div>
+            <div className="space-y-0.5">
+              <canvas
+                ref={naturalCompareRef}
+                width={120}
+                height={120}
+                className="h-16 w-full rounded border border-emerald-500/40 bg-slate-900 object-cover"
+              />
+              <div className="text-center text-[8.5px] text-emerald-300">طبيعي متجانس</div>
+            </div>
+            <div className="space-y-0.5">
+              <canvas
+                ref={directCompareRef}
+                width={120}
+                height={120}
+                className="h-16 w-full rounded border border-amber-500/40 bg-slate-900 object-cover"
+              />
+              <div className="text-center text-[8.5px] text-amber-300">مباشر</div>
+            </div>
+          </div>
+        )}
+
         <div className="flex gap-1.5 pt-0.5">
           <button
             type="button"
@@ -593,6 +706,83 @@ export function PlainCarpetPanel({
             <RotateCcw className="h-2.5 w-2.5 shrink-0" />
             <span>تصفير الضبط</span>
           </button>
+        </div>
+
+        <div className="grid grid-cols-2 gap-x-2 gap-y-1.5 rounded border border-[var(--fp-border)] bg-[var(--fp-panel)] p-1.5">
+          <label className="space-y-0.5">
+            <span className="text-[9px] text-[var(--fp-muted)]">عرض العينة (cm)</span>
+            <EnglishNumberInput
+              data-testid="plain-swatch-width-cm"
+              value={cfg.swatchWidthCm ?? 40}
+              onValueChange={(raw) => {
+                const v = Number(raw);
+                if (raw !== '' && Number.isFinite(v) && v >= 5 && v <= 500) {
+                  updateCfg({ swatchWidthCm: v });
+                }
+              }}
+              className="w-full rounded border border-[var(--fp-border)] bg-[var(--fp-surface)] px-1.5 py-0.5 text-[10px] font-num"
+            />
+          </label>
+          <label className="space-y-0.5">
+            <span className="text-[9px] text-[var(--fp-muted)]">طول العينة (cm)</span>
+            <EnglishNumberInput
+              data-testid="plain-swatch-length-cm"
+              value={cfg.swatchLengthCm ?? 40}
+              onValueChange={(raw) => {
+                const v = Number(raw);
+                if (raw !== '' && Number.isFinite(v) && v >= 5 && v <= 500) {
+                  updateCfg({ swatchLengthCm: v });
+                }
+              }}
+              className="w-full rounded border border-[var(--fp-border)] bg-[var(--fp-surface)] px-1.5 py-0.5 text-[10px] font-num"
+            />
+          </label>
+          <label className="space-y-0.5">
+            <div className="flex justify-between text-[9px] text-[var(--fp-muted)]">
+              <span>حجم النسيج</span>
+              <span className="font-num">{formatNum(cfg.detailScale ?? 1, 2)}×</span>
+            </div>
+            <input
+              type="range"
+              min="40"
+              max="240"
+              value={Math.round((cfg.detailScale ?? 1) * 100)}
+              onChange={(e) => updateCfg({ detailScale: Number(e.target.value) / 100 })}
+              className="w-full accent-[#38BDF8]"
+            />
+          </label>
+          <label className="space-y-0.5">
+            <div className="flex justify-between text-[9px] text-[var(--fp-muted)]">
+              <span>تجانس اللون</span>
+              <span className="font-num">{Math.round((cfg.colorUniformity ?? 0.72) * 100)}%</span>
+            </div>
+            <input
+              type="range"
+              min="0"
+              max="100"
+              value={Math.round((cfg.colorUniformity ?? 0.72) * 100)}
+              onChange={(e) => updateCfg({ colorUniformity: Number(e.target.value) / 100 })}
+              className="w-full accent-[#10B981]"
+            />
+          </label>
+          <label className="flex items-center gap-1 text-[9px] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={cfg.preserveStippling !== false}
+              onChange={(e) => updateCfg({ preserveStippling: e.target.checked }, true)}
+              className="accent-[#10B981]"
+            />
+            <span>حفظ التنقيط</span>
+          </label>
+          <label className="flex items-center gap-1 text-[9px] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={cfg.preserveFineLines !== false}
+              onChange={(e) => updateCfg({ preserveFineLines: e.target.checked }, true)}
+              className="accent-[#10B981]"
+            />
+            <span>حفظ الخطوط الدقيقة</span>
+          </label>
         </div>
 
         <div className="grid grid-cols-2 gap-x-2 gap-y-1.5">

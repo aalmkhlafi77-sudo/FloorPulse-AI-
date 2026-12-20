@@ -3510,5 +3510,258 @@ test('FP13-13: Backup validator rejects invalid plainCarpet enum values and out-
   assert.equal(badSer.ok, false);
 });
 
+// ============================================================================
+// FP14 Tests — Color Fidelity (CIEDE2000), Asset Manager, Templates, Labels,
+// Export Dimensions, Plain Carpet Physical Swatch & Backup Integrity.
+// ============================================================================
+
+test('FP14-01: CIEDE2000 color difference, Kelvin tint & lighting clamp behave accurately', async () => {
+  const {
+    buildColorProbeResult,
+    clampLightingSettings,
+    deltaE2000,
+    kelvinToRgbTint,
+    rgbToHexString,
+  } = await import('../src/engines/gallery/colorFidelity');
+
+  // Identity & symmetry
+  assert.equal(deltaE2000([120, 140, 160], [120, 140, 160]), 0);
+  const d1 = deltaE2000([200, 100, 80], [210, 110, 88]);
+  const d2 = deltaE2000([210, 110, 88], [200, 100, 80]);
+  assert.equal(d1, d2);
+  assert.ok(d1 > 2 && d1 < 12, `Expected moderate deltaE00, got ${d1}`);
+
+  // Black vs white is near 100
+  const bw = deltaE2000([0, 0, 0], [255, 255, 255]);
+  assert.ok(bw >= 95 && bw <= 105, `Expected black/white ΔE00 ~100, got ${bw}`);
+
+  // Neutral D65-ish tint keeps channels balanced
+  const cool = kelvinToRgbTint(6500);
+  assert.ok(cool[0] >= 245 && cool[1] >= 245 && cool[2] >= 245);
+  const warm = kelvinToRgbTint(3500);
+  assert.ok(warm[0] > warm[2], 'Warm Kelvin must emphasize red over blue');
+
+  // Clamp lighting settings
+  const clamped = clampLightingSettings({
+    displayMode: 'accurate',
+    exposure: 99,
+    envIntensity: -5,
+    temperatureK: 1000,
+    contrast: 5,
+  });
+  assert.equal(clamped.displayMode, 'accurate');
+  assert.equal(clamped.exposure, 1.6);
+  assert.equal(clamped.envIntensity, 0);
+  assert.equal(clamped.temperatureK, 3000);
+  assert.equal(clamped.contrast, 1.5);
+
+  const probe = buildColorProbeResult(0.5, 0.5, [100, 120, 140], [100, 120, 140], [105, 122, 138]);
+  assert.equal(probe.hexOriginal, rgbToHexString([100, 120, 140]));
+  assert.equal(probe.deltaEProcessed, 0);
+  assert.ok(probe.deltaERendered !== null && probe.deltaERendered > 0);
+});
+
+test('FP14-02: MaterialAssetManager tracks failed assets cleanly and deduplicates requests', async () => {
+  const { MaterialAssetManager } = await import('../src/engines/gallery/materialAssetManager');
+  const mgr = new MaterialAssetManager();
+  const res = await mgr.loadBatch([
+    { url: '/assets/aistudio/nonexistent-a.png', label: 'A' },
+    { url: '/assets/aistudio/nonexistent-a.png', label: 'A' },
+    { url: '/assets/aistudio/nonexistent-b.png', label: 'B' },
+  ]);
+  assert.equal(res.failedLabels.length, 2);
+  assert.equal(mgr.hasReady('/assets/aistudio/nonexistent-a.png'), false);
+  assert.equal(mgr.getStatus('/assets/aistudio/nonexistent-b.png'), 'error');
+});
+
+test('FP14-03: Four templates, spacing presets (default 2cm), floral designs & anti-overlap projected labels', async () => {
+  const {
+    GALLERY_FLORAL_DESIGNS,
+    GALLERY_SPACING_PRESETS,
+    GALLERY_TEMPLATES,
+    computeProjectedLabelLayout,
+    createInitialRollGalleryState,
+  } = await import('../src/engines/gallery/rollGalleryMath');
+
+  assert.equal(GALLERY_TEMPLATES.length, 4);
+  assert.ok(GALLERY_TEMPLATES.some((t) => t.id === 'premium_gallery'));
+  assert.deepEqual(
+    GALLERY_SPACING_PRESETS.map((p) => p.cm),
+    [2, 4, 8, 24],
+  );
+  assert.equal(GALLERY_FLORAL_DESIGNS.length, 5);
+
+  const initial = createInitialRollGalleryState(5);
+  assert.equal(initial.spacingCm, 2);
+
+  // 10 dense rolls trigger compact numbered badges without horizontal clipping
+  const denseInputs = Array.from({ length: 10 }, (_, i) => ({
+    rollId: `r-${i}`,
+    index: i,
+    name: `تصميم أوراق رقم ${i + 1}`,
+    screenX: 140 + i * 62,
+    screenY: 420,
+  }));
+  const densePlaced = computeProjectedLabelLayout(denseInputs, 960, 2);
+  assert.equal(densePlaced.compactMode, true);
+  assert.equal(densePlaced.labels.length, 10);
+  for (const lbl of densePlaced.labels) {
+    assert.ok(lbl.clampedX >= 18 && lbl.clampedX <= 942);
+  }
+});
+
+test('FP14-04: Export dimension resolver & dynamic texture cap handle HD/FHD/2K/4K and aspect ratios', async () => {
+  const {
+    resolveEffectiveTexMaxDim,
+    resolveExportDimensions,
+  } = await import('../src/engines/gallery/rollGalleryMath');
+
+  const fhd = resolveExportDimensions(1920, 16 / 9, 4096);
+  assert.deepEqual(fhd, { width: 1920, height: 1080, clamped: false });
+
+  const sq = resolveExportDimensions(1080, 1, 4096);
+  assert.deepEqual(sq, { width: 1080, height: 1080, clamped: false });
+
+  const portrait = resolveExportDimensions(1350, 4 / 5, 4096);
+  assert.deepEqual(portrait, { width: 1080, height: 1350, clamped: false });
+
+  const clamped4k = resolveExportDimensions(3840, 16 / 9, 2048);
+  assert.equal(clamped4k.clamped, true);
+  assert.equal(clamped4k.width, 2048);
+  assert.ok(clamped4k.height <= 2048);
+
+  assert.equal(resolveEffectiveTexMaxDim('ultra', false, false, true, 4096), 4096);
+  assert.ok(resolveEffectiveTexMaxDim('performance', true, false, false, 4096) <= 1024);
+});
+
+test('FP14-05: Plain carpet physical swatch defaults & direct-stretch inflation warning', async () => {
+  const {
+    createDefaultPlainCarpetConfig,
+    detectDirectStretchInflation,
+  } = await import('../src/engines/visualization/plainCarpetRenderer');
+
+  const natural = createDefaultPlainCarpetConfig();
+  assert.equal(natural.stretchMode, 'texture_preserving');
+  assert.ok((natural.swatchWidthCm ?? 0) > 0);
+  assert.ok((natural.swatchLengthCm ?? 0) > 0);
+  assert.equal(natural.preserveStippling, true);
+  assert.equal(natural.preserveFineLines, true);
+  assert.equal(detectDirectStretchInflation(natural, 6, 5).inflated, false);
+
+  const direct = createDefaultPlainCarpetConfig({
+    stretchMode: 'direct_stretch',
+    swatchWidthCm: 60,
+    swatchLengthCm: 60,
+  });
+  const warn = detectDirectStretchInflation(direct, 6, 5);
+  assert.equal(warn.inflated, true);
+  assert.ok(warn.maxAxisFactor >= 8);
+});
+
+test('FP14-06: Backup v2 round-trips all FP14 gallery & plain carpet fields and rejects invalid FP14 enums', async () => {
+  const { createDefaultPlainCarpetConfig } = await import('../src/engines/visualization/plainCarpetRenderer');
+  const studio = createInitialStudioState();
+  studio.layerA = {
+    ...studio.layerA,
+    layingMode: 'plain_carpet',
+    plainCarpet: createDefaultPlainCarpetConfig({
+      swatchWidthCm: 80,
+      swatchLengthCm: 60,
+      detailScale: 1.25,
+      colorUniformity: 0.4,
+      preserveStippling: true,
+      preserveFineLines: false,
+    }),
+  };
+
+  const g = createInitialRollGalleryState(5);
+  g.template = 'premium_gallery';
+  g.displayMode = 'commercial';
+  g.floorMode = 'unrolled';
+  g.floorRotationDeg = 90;
+  g.qualityPreset = 'high';
+  g.labelMode = 'numbers';
+  g.sideDecorCount = 4;
+  g.sideDecorLightIntensity = 0.85;
+  g.sideDecorPaletteMode = 'catalog';
+  g.cameraFovDeg = 38;
+  g.lighting = {
+    displayMode: 'commercial',
+    exposure: 1.02,
+    ambientIntensity: 0.36,
+    directIntensity: 1.15,
+    envIntensity: 0.16,
+    temperatureK: 4200,
+    contrast: 1.1,
+    preserveOriginalColor: false,
+  };
+  g.customCamera = { position: [1, 2, 7], target: [0, 2, 0], fov: 36 };
+  g.rolls[0] = {
+    ...g.rolls[0],
+    sku: 'FL-201',
+    colorCode: 'OLV-01',
+    verticalOffset: 0.15,
+    pileIntensity: 0.75,
+    edgeShadeIntensity: 0.5,
+    detailSharpness: 0.3,
+  };
+
+  const ser = serializeAndValidateBackup(
+    buildBackupEnvelope({
+      projects: [],
+      activeProjectId: null,
+      catalog: SEED_CATALOG,
+      customScenes: [],
+      schedules: [],
+      studio,
+      gallery: g,
+    }),
+  );
+  assert.equal(ser.ok, true);
+  const parsed = parseAndValidateBackup(ser.json!);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.envelope?.data.gallery?.template, 'premium_gallery');
+  assert.equal(parsed.envelope?.data.gallery?.floorMode, 'unrolled');
+  assert.equal(parsed.envelope?.data.gallery?.lighting?.temperatureK, 4200);
+  assert.equal(parsed.envelope?.data.gallery?.rolls[0].sku, 'FL-201');
+  assert.equal(parsed.envelope?.data.studio.layerA.plainCarpet?.swatchWidthCm, 80);
+
+  // Reject invalid FP14 enum / out-of-range fields
+  const badFloor = { ...g, floorMode: 'flying_carpet' as unknown as 'showroom' };
+  assert.equal(
+    serializeAndValidateBackup(
+      buildBackupEnvelope({
+        projects: [],
+        activeProjectId: null,
+        catalog: SEED_CATALOG,
+        customScenes: [],
+        schedules: [],
+        studio,
+        gallery: badFloor,
+      }),
+    ).ok,
+    false,
+  );
+  const badTemp = {
+    ...g,
+    lighting: { ...g.lighting!, temperatureK: 99999 },
+  };
+  assert.equal(
+    serializeAndValidateBackup(
+      buildBackupEnvelope({
+        projects: [],
+        activeProjectId: null,
+        catalog: SEED_CATALOG,
+        customScenes: [],
+        schedules: [],
+        studio,
+        gallery: badTemp,
+      }),
+    ).ok,
+    false,
+  );
+});
+
+
 
 

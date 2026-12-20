@@ -46,7 +46,38 @@ export function createDefaultPlainCarpetConfig(
     detailClarity: 0.75,
     shadowStrength: 0.12,
     cropMargins: { ...DEFAULT_CROP_MARGINS },
+    swatchWidthCm: 40,
+    swatchLengthCm: 40,
+    detailScale: 1,
+    preserveStippling: true,
+    preserveFineLines: true,
+    colorUniformity: 0.72,
     ...overrides,
+  };
+}
+
+/**
+ * Estimates whether direct_stretch enlarges yarn/loop texture details excessively
+ * compared with the swatch's physical size on the room floor.
+ */
+export function detectDirectStretchInflation(
+  config: Pick<PlainCarpetConfig, 'stretchMode' | 'swatchWidthCm' | 'swatchLengthCm' | 'scaleX' | 'scaleY'>,
+  roomWidthM: number,
+  roomLengthM: number,
+): { inflated: boolean; factor: number; maxAxisFactor: number } {
+  if (config.stretchMode !== 'direct_stretch') {
+    return { inflated: false, factor: 1, maxAxisFactor: 1 };
+  }
+  const swM = Math.max(0.1, (config.swatchWidthCm ?? 40) / 100);
+  const slM = Math.max(0.1, (config.swatchLengthCm ?? 40) / 100);
+  const fx = (Math.max(0.5, roomWidthM) * Math.max(0.25, config.scaleX)) / swM;
+  const fy = (Math.max(0.5, roomLengthM) * Math.max(0.25, config.scaleY)) / slM;
+  const maxAxisFactor = Math.max(fx, fy);
+  const factor = Math.sqrt(fx * fy);
+  return {
+    inflated: maxAxisFactor > 2.4,
+    factor: Math.round(factor * 10) / 10,
+    maxAxisFactor: Math.round(maxAxisFactor * 10) / 10,
   };
 }
 
@@ -332,6 +363,12 @@ function buildPlainCacheKey(
     config.saturation.toFixed(2),
     config.softness.toFixed(2),
     config.detailClarity.toFixed(2),
+    String(config.swatchWidthCm ?? 40),
+    String(config.swatchLengthCm ?? 40),
+    (config.detailScale ?? 1).toFixed(2),
+    config.preserveStippling === false ? '0' : '1',
+    config.preserveFineLines === false ? '0' : '1',
+    (config.colorUniformity ?? 0.72).toFixed(2),
     `${m.top.toFixed(3)},${m.right.toFixed(3)},${m.bottom.toFixed(3)},${m.left.toFixed(3)}`,
     q,
     roomWidthM.toFixed(2),
@@ -614,10 +651,18 @@ export function buildPlainCarpetSurface(
   };
 
   const clarityGain =
-    Math.max(0, config.detailClarity) * (1 - Math.max(0, Math.min(0.85, config.softness * 0.7)));
+    Math.max(0, config.detailClarity) *
+    (1 - Math.max(0, Math.min(0.85, config.softness * 0.7))) *
+    (config.preserveFineLines === false ? 0.65 : 1.0);
+  const stipplingBlend = config.preserveStippling === false ? 0.0 : 0.36;
   const density = Math.max(0.25, Math.min(3, config.pileDensity));
-  const freqX = Math.max(2.2, (roomWidthM / 1.35) * density) / Math.max(0.35, config.scaleX);
-  const freqY = Math.max(2.2, (roomLengthM / 1.35) * density) / Math.max(0.35, config.scaleY);
+  const detailScale = Math.max(0.25, Math.min(4, config.detailScale ?? 1));
+  const swatchW_M = Math.max(0.15, (config.swatchWidthCm ?? 40) / 100) * detailScale;
+  const swatchL_M = Math.max(0.15, (config.swatchLengthCm ?? 40) / 100) * detailScale;
+  // Physical yarn/tuft frequency stays proportional to room size divided by physical swatch size
+  const freqX = Math.max(2.4, Math.min(28, (roomWidthM / swatchW_M) * 0.42 * density)) / Math.max(0.35, config.scaleX);
+  const freqY = Math.max(2.4, Math.min(28, (roomLengthM / swatchL_M) * 0.42 * density)) / Math.max(0.35, config.scaleY);
+  const uniformity = Math.max(0, Math.min(1, config.colorUniformity ?? 0.72));
 
   let curSumR = 0;
   let curSumG = 0;
@@ -652,20 +697,20 @@ export function buildPlainCarpetSurface(
       const idx = y * outW + x;
       const p = idx * 4;
 
-      let r = oPx[p] + alignBiasR * 0.85;
-      let g = oPx[p + 1] + alignBiasG * 0.85;
-      let b = oPx[p + 2] + alignBiasB * 0.85;
+      let r = oPx[p] * (1 - uniformity * 0.35) + analysis.rgb[0] * (uniformity * 0.35) + alignBiasR * 0.82;
+      let g = oPx[p + 1] * (1 - uniformity * 0.35) + analysis.rgb[1] * (uniformity * 0.35) + alignBiasG * 0.82;
+      let b = oPx[p + 2] * (1 - uniformity * 0.35) + analysis.rgb[2] * (uniformity * 0.35) + alignBiasB * 0.82;
 
       if (detailR && detailG && detailB && clarityGain > 0.01) {
         const dr1 = sampleSmoothDetail(detailR, uBase, vBase);
         const dg1 = sampleSmoothDetail(detailG, uBase, vBase);
         const db1 = sampleSmoothDetail(detailB, uBase, vBase);
-        const dr2 = sampleSmoothDetail(detailR, uBase * 1.41 + 0.37, vBase * 1.29 + 0.53);
-        const dg2 = sampleSmoothDetail(detailG, uBase * 1.41 + 0.37, vBase * 1.29 + 0.53);
-        const db2 = sampleSmoothDetail(detailB, uBase * 1.41 + 0.37, vBase * 1.29 + 0.53);
-        r += (dr1 * 0.72 + dr2 * 0.34) * clarityGain;
-        g += (dg1 * 0.72 + dg2 * 0.34) * clarityGain;
-        b += (db1 * 0.72 + db2 * 0.34) * clarityGain;
+        const dr2 = stipplingBlend > 0 ? sampleSmoothDetail(detailR, uBase * 1.47 + 0.37, vBase * 1.33 + 0.53) : 0;
+        const dg2 = stipplingBlend > 0 ? sampleSmoothDetail(detailG, uBase * 1.47 + 0.37, vBase * 1.33 + 0.53) : 0;
+        const db2 = stipplingBlend > 0 ? sampleSmoothDetail(detailB, uBase * 1.47 + 0.37, vBase * 1.33 + 0.53) : 0;
+        r += (dr1 * 0.72 + dr2 * stipplingBlend) * clarityGain;
+        g += (dg1 * 0.72 + dg2 * stipplingBlend) * clarityGain;
+        b += (db1 * 0.72 + db2 * stipplingBlend) * clarityGain;
       }
 
       if (sheenAmp > 0.05) {

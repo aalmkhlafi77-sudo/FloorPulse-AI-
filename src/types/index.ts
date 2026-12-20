@@ -322,6 +322,12 @@ export interface PlainCarpetConfig {
   installPricePerM2?: number;
   underlayPricePerM2?: number;
   notes?: string;
+  swatchWidthCm?: number;
+  swatchLengthCm?: number;
+  detailScale?: number;
+  preserveStippling?: boolean;
+  preserveFineLines?: boolean;
+  colorUniformity?: number;
 }
 
 export interface MaterialLayerConfig {
@@ -663,11 +669,42 @@ export interface ScheduleRecord {
   createdAt: string;
 }
 
-export type GalleryTemplate = 'dark_showroom' | 'light_gallery' | 'studio_neutral';
+export type GalleryTemplate =
+  | 'dark_showroom'
+  | 'light_gallery'
+  | 'premium_gallery'
+  | 'studio_neutral';
 
 export type GalleryScaleMode = 'repeat_cm' | 'repeat_count';
 
 export type GalleryPatternOrientation = 0 | 90 | 180 | 270;
+
+export type GalleryDisplayMode = 'accurate' | 'realistic' | 'commercial';
+
+export type GalleryFloorMode = 'showroom' | 'full' | 'front_area' | 'runner' | 'unrolled';
+
+export type GalleryQualityPreset = 'auto' | 'performance' | 'balanced' | 'high' | 'ultra';
+
+export type GalleryLabelMode = 'clean' | 'names' | 'numbers' | 'title_only';
+
+export type GallerySideDecorPaletteMode = 'neutral' | 'catalog';
+
+export interface GalleryLightingConfig {
+  displayMode: GalleryDisplayMode;
+  exposure: number;
+  ambientIntensity: number;
+  directIntensity: number;
+  envIntensity: number;
+  temperatureK: number;
+  contrast: number;
+  preserveOriginalColor: boolean;
+}
+
+export interface GalleryCustomCamera {
+  position: [number, number, number];
+  target: [number, number, number];
+  fov: number;
+}
 
 export interface GalleryCropRect {
   x: number;
@@ -694,6 +731,12 @@ export interface RollGalleryItem {
   cropRect?: GalleryCropRect;
   isPlainCarpet?: boolean;
   plainCarpetScale?: number;
+  sku?: string;
+  colorCode?: string;
+  verticalOffset?: number;
+  pileIntensity?: number;
+  edgeShadeIntensity?: number;
+  detailSharpness?: number;
 }
 
 export interface RollGalleryState {
@@ -706,6 +749,17 @@ export interface RollGalleryState {
   showSideDecorRolls?: boolean;
   neutralLighting?: boolean;
   carpetFloorFromSelectedRoll?: boolean;
+  floorMode?: GalleryFloorMode;
+  floorRotationDeg?: GalleryPatternOrientation;
+  displayMode?: GalleryDisplayMode;
+  lighting?: GalleryLightingConfig;
+  sideDecorCount?: number;
+  sideDecorLightIntensity?: number;
+  sideDecorPaletteMode?: GallerySideDecorPaletteMode;
+  qualityPreset?: GalleryQualityPreset;
+  labelMode?: GalleryLabelMode;
+  customCamera?: GalleryCustomCamera;
+  cameraFovDeg?: number;
   selectedRollId: string | null;
   rolls: RollGalleryItem[];
   updatedAt: string;

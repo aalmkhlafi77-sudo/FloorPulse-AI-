@@ -460,6 +460,8 @@ export function StudioControls({
           <PlainCarpetPanel
             activeLayer={activeLayer}
             catalog={catalog}
+            roomWidthM={studio.roomWidthM}
+            roomLengthM={studio.roomLengthM}
             onUpdateLayer={onUpdateLayer}
             onOpenCropRectify={onOpenPlainCarpetRectify}
             onSavePlainCarpetToCatalog={onSavePlainCarpetToCatalog}
