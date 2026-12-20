@@ -8,6 +8,8 @@ import {
   AreaRugShape,
   BackupEnvelope,
   BlendModeOption,
+  CarpetPaletteConfig,
+  CarpetPaletteSwatch,
   CatalogItem,
   CompareMode,
   FlooringSystem,
@@ -410,7 +412,64 @@ function validateMaterialLayerObj(raw: unknown): MaterialLayerConfig | null {
     if (!validPlain) return null;
     layer.plainCarpet = validPlain;
   }
+  if (raw.paletteConfig !== undefined) {
+    const validPal = validateCarpetPaletteConfig(raw.paletteConfig);
+    if (!validPal) return null;
+    layer.paletteConfig = validPal;
+  }
   return layer;
+}
+
+const VALID_HEX_RE = /^#[0-9a-fA-F]{6}$/;
+
+function validatePaletteSwatches(raw: unknown): CarpetPaletteSwatch[] | null {
+  if (!Array.isArray(raw) || raw.length > 8) return null;
+  const out: CarpetPaletteSwatch[] = [];
+  for (const item of raw) {
+    if (!isObject(item)) return null;
+    if (!isSafeString(item.id, 60) || !item.id) return null;
+    if (typeof item.originalHex !== 'string' || !VALID_HEX_RE.test(item.originalHex)) return null;
+    if (typeof item.targetHex !== 'string' || !VALID_HEX_RE.test(item.targetHex)) return null;
+    if (!isFiniteNonNegative(item.sharePct) || item.sharePct > 100.5) return null;
+    if (typeof item.locked !== 'boolean') return null;
+    const sw: CarpetPaletteSwatch = {
+      id: item.id,
+      originalHex: item.originalHex.toUpperCase(),
+      targetHex: item.targetHex.toUpperCase(),
+      sharePct: item.sharePct,
+      locked: item.locked,
+    };
+    if (item.mergedOriginalHexes !== undefined) {
+      if (!Array.isArray(item.mergedOriginalHexes) || item.mergedOriginalHexes.length > 12) return null;
+      if (!item.mergedOriginalHexes.every((h) => typeof h === 'string' && VALID_HEX_RE.test(h))) return null;
+      sw.mergedOriginalHexes = item.mergedOriginalHexes.map((h) => h.toUpperCase());
+    }
+    out.push(sw);
+  }
+  return out;
+}
+
+function validateCarpetPaletteConfig(raw: unknown): CarpetPaletteConfig | null {
+  if (!isObject(raw)) return null;
+  if (typeof raw.enabled !== 'boolean') return null;
+  if (!isAllowedImageSource(raw.sourceTextureUrl, { allowEmpty: true })) return null;
+  if (!isFinitePositive(raw.maxColors) || raw.maxColors < 2 || raw.maxColors > 8) return null;
+  if (!isFinitePositive(raw.mergeThreshold) || raw.mergeThreshold < 0.01 || raw.mergeThreshold > 0.35) return null;
+  if (!isFinitePositive(raw.chromaWeight) || raw.chromaWeight < 1 || raw.chromaWeight > 4.5) return null;
+  if (!isFiniteNonNegative(raw.shadowPreserve) || raw.shadowPreserve > 1) return null;
+  if (!isFiniteNonNegative(raw.intensity) || raw.intensity > 1) return null;
+  const swatches = validatePaletteSwatches(raw.swatches);
+  if (!swatches) return null;
+  return {
+    enabled: raw.enabled,
+    sourceTextureUrl: raw.sourceTextureUrl,
+    maxColors: Math.round(raw.maxColors),
+    mergeThreshold: raw.mergeThreshold,
+    chromaWeight: raw.chromaWeight,
+    shadowPreserve: raw.shadowPreserve,
+    intensity: raw.intensity,
+    swatches,
+  };
 }
 
 function validateStudioAreaRugItem(raw: unknown): StudioAreaRugItem | null {
@@ -1230,6 +1289,11 @@ export function validateCatalogObj(raw: unknown): CatalogItem | null {
   if (raw.totalThicknessMm !== undefined) {
     if (!isFiniteNonNegative(raw.totalThicknessMm) || raw.totalThicknessMm > 100) return null;
     item.totalThicknessMm = raw.totalThicknessMm;
+  }
+  if (raw.colorRecipe !== undefined) {
+    const recipe = validatePaletteSwatches(raw.colorRecipe);
+    if (!recipe) return null;
+    item.colorRecipe = recipe;
   }
   if (raw.installPricePerM2 !== undefined) {
     if (!isFiniteNonNegative(raw.installPricePerM2)) return null;

@@ -28,6 +28,19 @@ function cloneLayer(layer: MaterialLayerConfig): MaterialLayerConfig {
           },
         }
       : {}),
+    ...(layer.paletteConfig
+      ? {
+          paletteConfig: {
+            ...layer.paletteConfig,
+            swatches: layer.paletteConfig.swatches.map((sw) => ({
+              ...sw,
+              ...(sw.mergedOriginalHexes
+                ? { mergedOriginalHexes: [...sw.mergedOriginalHexes] }
+                : {}),
+            })),
+          },
+        }
+      : {}),
   };
 }
 

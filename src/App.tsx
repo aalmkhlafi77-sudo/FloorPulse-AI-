@@ -16,6 +16,8 @@ import { FlooringSystem, ProjectRecord } from './types';
 import { FLOORING_SYSTEM_LABELS } from './engines/flooring/flooringSystemsEngine';
 import { createInitialStudioState, SEED_SCENES } from './data/seed';
 import { generateQuoteNumber, uid } from './utils/format';
+import { I18nProvider } from './i18n/I18nContext';
+import { normalizeLocale, trText } from './i18n/translations';
 
 export default function App() {
   const store = useFloorPulseStore();
@@ -23,6 +25,9 @@ export default function App() {
   const [newProjName, setNewProjName] = useState('');
   const [newProjSystem, setNewProjSystem] = useState<FlooringSystem>('roll');
   const [newProjClient, setNewProjClient] = useState('');
+
+  const locale = normalizeLocale(store.prefs.locale);
+  const tr = (text: string) => trText(locale, text);
 
   if (!store.hydrated) {
     return (
@@ -32,7 +37,7 @@ export default function App() {
             FP
           </div>
           <p className="text-sm font-semibold text-[var(--fp-muted)]">
-            جاري تحميل FloorPulse AI...
+            {tr('جاري تحميل FloorPulse AI...')}
           </p>
         </div>
       </div>
@@ -142,7 +147,10 @@ export default function App() {
   };
 
   return (
-    <>
+    <I18nProvider
+      locale={locale}
+      setLocale={(nextLocale) => store.setPrefs((p) => ({ ...p, locale: nextLocale }))}
+    >
       <AppShell
         activePage={store.activePage}
         onSelectPage={store.setActivePage}
@@ -153,6 +161,10 @@ export default function App() {
         onToggleSidebar={() =>
           store.setPrefs((p) => ({ ...p, sidebarCollapsed: !p.sidebarCollapsed }))
         }
+        onSelectLocale={(nextLocale) =>
+          store.setPrefs((p) => ({ ...p, locale: nextLocale }))
+        }
+        lockViewport={store.activePage === 'studio'}
         storageStatus={store.storageStatus}
         activeProjectName={store.activeProject?.name}
         onOpenNewProject={() => setNewModalOpen(true)}
@@ -171,13 +183,13 @@ export default function App() {
           <div className="w-full max-w-md rounded-2xl border border-[var(--fp-border)] bg-[var(--fp-panel)] p-5 shadow-2xl space-y-4">
             <div className="flex items-center justify-between border-b border-[var(--fp-border)] pb-3">
               <h2 id="new-project-modal-title" className="text-base font-extrabold text-[var(--fp-gold)]">
-                بدء جديد / مشروع جديد
+                {tr('بدء جديد / مشروع جديد')}
               </h2>
               <button
                 type="button"
                 onClick={() => setNewModalOpen(false)}
                 className="grid h-8 w-8 place-items-center rounded-lg text-[var(--fp-muted)] hover:bg-slate-500/10"
-                aria-label="إغلاق النافذة"
+                aria-label={tr('إغلاق النافذة')}
               >
                 <X className="h-4 w-4" />
               </button>
@@ -185,28 +197,28 @@ export default function App() {
 
             <form onSubmit={handleCreateQuickProject} className="space-y-3">
               <label className="block space-y-1">
-                <span className="text-xs font-semibold text-[var(--fp-muted)]">اسم المشروع الجديد</span>
+                <span className="text-xs font-semibold text-[var(--fp-muted)]">{tr('اسم المشروع الجديد')}</span>
                 <input
                   value={newProjName}
                   onChange={(e) => setNewProjName(e.target.value)}
-                  placeholder="مثال: جامع حي الياسمين / فيلا الشاطئ"
+                  placeholder={tr('مثال: جامع حي الياسمين / فيلا الشاطئ')}
                   autoFocus
                   className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-surface)] px-3 py-2 text-xs"
                 />
               </label>
 
               <label className="block space-y-1">
-                <span className="text-xs font-semibold text-[var(--fp-muted)]">اسم العميل (اختياري)</span>
+                <span className="text-xs font-semibold text-[var(--fp-muted)]">{tr('اسم العميل (اختياري)')}</span>
                 <input
                   value={newProjClient}
                   onChange={(e) => setNewProjClient(e.target.value)}
-                  placeholder="الاسم الكامل"
+                  placeholder={tr('الاسم الكامل')}
                   className="w-full rounded-lg border border-[var(--fp-border)] bg-[var(--fp-surface)] px-3 py-2 text-xs"
                 />
               </label>
 
               <label className="block space-y-1">
-                <span className="text-xs font-semibold text-[var(--fp-muted)]">نظام الأرضية</span>
+                <span className="text-xs font-semibold text-[var(--fp-muted)]">{tr('نظام الأرضية')}</span>
                 <select
                   value={newProjSystem}
                   onChange={(e) => setNewProjSystem(e.target.value as FlooringSystem)}
@@ -214,7 +226,7 @@ export default function App() {
                 >
                   {(Object.keys(FLOORING_SYSTEM_LABELS) as FlooringSystem[]).map((sys) => (
                     <option key={sys} value={sys}>
-                      {FLOORING_SYSTEM_LABELS[sys]}
+                      {tr(FLOORING_SYSTEM_LABELS[sys])}
                     </option>
                   ))}
                 </select>
@@ -225,7 +237,7 @@ export default function App() {
                 data-testid="modal-create-project-submit"
                 className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#F5C451] py-2.5 text-xs font-extrabold text-[#080F1D] hover:brightness-105"
               >
-                <FolderPlus className="h-4 w-4" /> إنشاء المشروع وفتح الحاسبة
+                <FolderPlus className="h-4 w-4" /> {tr('إنشاء المشروع وفتح الحاسبة')}
               </button>
             </form>
 
@@ -235,7 +247,7 @@ export default function App() {
                 onClick={handleResetStudioCanvas}
                 className="flex items-center justify-center gap-1.5 rounded-lg border border-[var(--fp-border)] px-3 py-2 text-xs font-semibold hover:bg-slate-500/10"
               >
-                <RotateCcw className="h-3.5 w-3.5 text-[var(--fp-cyan)]" /> تصفير الاستوديو
+                <RotateCcw className="h-3.5 w-3.5 text-[var(--fp-cyan)]" /> {tr('تصفير الاستوديو')}
               </button>
               <button
                 type="button"
@@ -245,7 +257,7 @@ export default function App() {
                 }}
                 className="flex items-center justify-center gap-1.5 rounded-lg border border-[var(--fp-border)] px-3 py-2 text-xs font-semibold hover:bg-slate-500/10"
               >
-                <FolderKanban className="h-3.5 w-3.5 text-[var(--fp-gold)]" /> كل المشاريع
+                <FolderKanban className="h-3.5 w-3.5 text-[var(--fp-gold)]" /> {tr('كل المشاريع')}
               </button>
             </div>
           </div>
@@ -253,6 +265,6 @@ export default function App() {
       )}
 
       <ToastBar toasts={store.toasts} onDismiss={store.dismissToast} />
-    </>
+    </I18nProvider>
   );
 }

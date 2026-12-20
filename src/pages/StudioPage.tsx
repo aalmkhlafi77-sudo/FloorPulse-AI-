@@ -21,6 +21,7 @@ import {
 import {
   AreaRugCropMargins,
   AreaRugLayoutState,
+  CarpetPaletteConfig,
   CatalogItem,
   CompareMode,
   FurnitureAsset,
@@ -76,9 +77,18 @@ import { isAllowedImageSource } from '../services/images/imagePolicy';
 import { formatArea, triggerDownload, uid } from '../utils/format';
 import { StudioControls } from '../components/studio/StudioControls';
 import { PlainCarpetCatalogSavePayload } from '../components/studio/PlainCarpetPanel';
+import { PaletteCatalogSavePayload } from '../components/studio/CarpetPalettePanel';
+import {
+  hasAnyPaletteChange,
+  recolorImageToCanvas,
+  recolorImageToDataUrl,
+} from '../engines/visualization/carpetPaletteEngine';
+import { createRollGalleryItem, GALLERY_LIMITS } from '../engines/gallery/rollGalleryMath';
 import { FlatRepeatPreviewModal } from '../components/studio/FlatRepeatPreviewModal';
 import { RugBlueprint2DCanvas } from '../components/studio/RugBlueprint2DCanvas';
 import { RugRectifyModal } from '../components/studio/RugRectifyModal';
+import { useI18n } from '../i18n/I18nContext';
+import { formatSideLabel } from '../i18n/translations';
 
 interface StudioPageProps {
   store: FloorPulseStore;
@@ -110,6 +120,8 @@ export function StudioPage({ store }: StudioPageProps) {
     persistCustomScenes,
     catalog,
     persistCatalog,
+    updateGallery,
+    setActivePage,
     prefs,
     setPrefs,
     pushToast,
@@ -126,6 +138,12 @@ export function StudioPage({ store }: StudioPageProps) {
     propImages: new Map(),
     rugImages: new Map(),
   });
+  const rawTextureARef = useRef<HTMLImageElement | null>(null);
+  const rawTextureBRef = useRef<HTMLImageElement | null>(null);
+  const rawRugImagesRef = useRef<Map<string, HTMLImageElement>>(new Map());
+  const recolorBlobUrlARef = useRef<string | null>(null);
+  const recolorBlobUrlBRef = useRef<string | null>(null);
+  const [rawTextureTick, setRawTextureTick] = useState(0);
   const rafRef = useRef<number | null>(null);
   const studioRef = useRef(studio);
   studioRef.current = studio;
@@ -257,17 +275,24 @@ export function StudioPage({ store }: StudioPageProps) {
     };
   }, [studio.maskUrl]);
 
-  // Load texture A & B
+  // Load untouched raw texture A & B (kept separate from live recolored outputs)
   useEffect(() => {
     let active = true;
     if (!studio.layerA.textureUrl) {
+      rawTextureARef.current = null;
       resourcesRef.current.textureA = null;
+      setRawTextureTick((v) => v + 1);
       setResourceVersion((v) => v + 1);
       return;
     }
     loadImage(studio.layerA.textureUrl).then((img) => {
       if (!active) return;
-      resourcesRef.current.textureA = img;
+      rawTextureARef.current = img;
+      if (img) rawRugImagesRef.current.set(studio.layerA.textureUrl, img);
+      if (!hasAnyPaletteChange(studioRef.current.layerA.paletteConfig)) {
+        resourcesRef.current.textureA = img;
+      }
+      setRawTextureTick((v) => v + 1);
       setResourceVersion((v) => v + 1);
     });
     return () => {
@@ -278,19 +303,102 @@ export function StudioPage({ store }: StudioPageProps) {
   useEffect(() => {
     let active = true;
     if (!studio.layerB.textureUrl) {
+      rawTextureBRef.current = null;
       resourcesRef.current.textureB = null;
+      setRawTextureTick((v) => v + 1);
       setResourceVersion((v) => v + 1);
       return;
     }
     loadImage(studio.layerB.textureUrl).then((img) => {
       if (!active) return;
-      resourcesRef.current.textureB = img;
+      rawTextureBRef.current = img;
+      if (img) rawRugImagesRef.current.set(studio.layerB.textureUrl, img);
+      if (!hasAnyPaletteChange(studioRef.current.layerB.paletteConfig)) {
+        resourcesRef.current.textureB = img;
+      }
+      setRawTextureTick((v) => v + 1);
       setResourceVersion((v) => v + 1);
     });
     return () => {
       active = false;
     };
   }, [studio.layerB.textureUrl]);
+
+  // Apply non-destructive OKLab palette recoloring cleanly to side A & B live images
+  useEffect(() => {
+    let active = true;
+    const applyRecolor = (
+      side: 'A' | 'B',
+      layer: MaterialLayerConfig,
+      rawImg: HTMLImageElement | null,
+      blobRef: { current: string | null },
+    ) => {
+      const cfg = layer.paletteConfig;
+      const shouldRecolor = Boolean(
+        cfg &&
+          cfg.sourceTextureUrl &&
+          hasAnyPaletteChange(cfg),
+      );
+      const srcImg = shouldRecolor && cfg
+        ? (rawRugImagesRef.current.get(cfg.sourceTextureUrl) ?? rawImg)
+        : rawImg;
+
+      if (!shouldRecolor || !cfg || !srcImg) {
+        if (side === 'A') resourcesRef.current.textureA = rawImg;
+        else resourcesRef.current.textureB = rawImg;
+        const restoreUrls = [cfg?.sourceTextureUrl, layer.textureUrl].filter(Boolean) as string[];
+        for (const ru of restoreUrls) {
+          const orig = rawRugImagesRef.current.get(ru);
+          if (orig) resourcesRef.current.rugImages?.set(ru, orig);
+        }
+        setResourceVersion((v) => v + 1);
+        return;
+      }
+
+      const canvas = recolorImageToCanvas(srcImg, cfg, 640);
+      canvas.toBlob(
+        (blob) => {
+          if (!active || !blob) return;
+          const nextUrl = URL.createObjectURL(blob);
+          const img = new Image();
+          img.onload = () => {
+            if (!active) {
+              URL.revokeObjectURL(nextUrl);
+              return;
+            }
+            const prevUrl = blobRef.current;
+            blobRef.current = nextUrl;
+            if (prevUrl) URL.revokeObjectURL(prevUrl);
+            if (cfg.sourceTextureUrl === layer.textureUrl) {
+              if (side === 'A') resourcesRef.current.textureA = img;
+              else resourcesRef.current.textureB = img;
+            }
+            resourcesRef.current.rugImages?.set(cfg.sourceTextureUrl, img);
+            setResourceVersion((v) => v + 1);
+          };
+          img.src = nextUrl;
+        },
+        'image/png',
+      );
+    };
+
+    const timer = window.setTimeout(() => {
+      applyRecolor('A', studio.layerA, rawTextureARef.current, recolorBlobUrlARef);
+      applyRecolor('B', studio.layerB, rawTextureBRef.current, recolorBlobUrlBRef);
+    }, 35);
+
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [studio.layerA.paletteConfig, studio.layerA.textureUrl, studio.layerB.paletteConfig, studio.layerB.textureUrl, rawTextureTick]);
+
+  useEffect(() => {
+    return () => {
+      if (recolorBlobUrlARef.current) URL.revokeObjectURL(recolorBlobUrlARef.current);
+      if (recolorBlobUrlBRef.current) URL.revokeObjectURL(recolorBlobUrlBRef.current);
+    };
+  }, []);
 
   // Load prop images incrementally
   useEffect(() => {
@@ -338,7 +446,9 @@ export function StudioPage({ store }: StudioPageProps) {
       if (!rugMap.has(url)) {
         loadImage(url).then((img) => {
           if (!active || !img) return;
+          rawRugImagesRef.current.set(url, img);
           rugMap.set(url, img);
+          setRawTextureTick((v) => v + 1);
           setResourceVersion((v) => v + 1);
         });
       }
@@ -1119,6 +1229,7 @@ export function StudioPage({ store }: StudioPageProps) {
         repeatWidthCm,
         repeatAspectLocked: true,
         layingMode: nextLaying,
+        paletteConfig: undefined,
         ...(isPlainItem
           ? {
               plainCarpet: {
@@ -1213,6 +1324,7 @@ export function StudioPage({ store }: StudioPageProps) {
         repeatWidthCm,
         repeatAspectLocked: true,
         layingMode: nextLaying,
+        paletteConfig: undefined,
         ...(nextLaying === 'plain_carpet'
           ? {
               plainCarpet: {
@@ -1379,6 +1491,115 @@ export function StudioPage({ store }: StudioPageProps) {
       handleUpdateLayer({ catalogItemId: savedItem.id, name: savedItem.name }, true);
       pushToast('success', `تم حفظ "${savedItem.name}" في الكتالوج كـ «موكيت سادة».`);
     }
+  };
+
+  const activePaletteSourceUrl = (() => {
+    if (isNonLegacyAreaRug) {
+      const sel =
+        effectiveAreaRugLayout.rugs.find((r) => r.id === effectiveAreaRugLayout.selectedRugId) ??
+        effectiveAreaRugLayout.rugs[0];
+      return sel?.textureUrl || activeLayer.textureUrl;
+    }
+    return activeLayer.textureUrl;
+  })();
+
+  const activePaletteTargetLabel = (() => {
+    if (isNonLegacyAreaRug) {
+      const sel =
+        effectiveAreaRugLayout.rugs.find((r) => r.id === effectiveAreaRugLayout.selectedRugId) ??
+        effectiveAreaRugLayout.rugs[0];
+      return sel?.name || activeLayer.name;
+    }
+    return activeLayer.name;
+  })();
+
+  const activePaletteSourceImage =
+    rawRugImagesRef.current.get(activePaletteSourceUrl) ??
+    (resolveEffectiveStudioSide(studio) === 'B' ? rawTextureBRef.current : rawTextureARef.current);
+
+  const handleUpdatePalette = (config: CarpetPaletteConfig | undefined, recordHistory = false) => {
+    handleUpdateLayer({ paletteConfig: config }, recordHistory);
+  };
+
+  const handleSavePaletteToCatalog = async (payload: PaletteCatalogSavePayload) => {
+    const cfg = activeLayer.paletteConfig;
+    const srcImg = rawRugImagesRef.current.get(activePaletteSourceUrl) ?? activePaletteSourceImage;
+    if (!cfg || !srcImg) {
+      pushToast('error', 'تعذر تجهيز الصورة الملونة للحفظ.');
+      return;
+    }
+    const recoloredDataUrl = recolorImageToDataUrl(srcImg, cfg, 1024, 'image/png', 0.92);
+    const id = uid('mat');
+    const baseCat = catalog.find((c) => c.id === activeLayer.catalogItemId);
+    const savedItem: CatalogItem = {
+      id,
+      sku: payload.sku,
+      name: payload.name,
+      collection: baseCat?.collection ? `${baseCat.collection} · توليفات` : 'توليفات مخصصة',
+      color: payload.swatches
+        .slice(0, 3)
+        .map((s) => `${s.targetHex} (${s.sharePct.toFixed(0)}%)`)
+        .join(' · '),
+      category: baseCat?.category ?? (activeLayer.layingMode === 'plain_carpet' ? 'موكيت سادة' : 'سجاد'),
+      flooringSystem:
+        activeLayer.layingMode === 'center_rug'
+          ? 'area_rug'
+          : activeLayer.layingMode === 'mosque_rows'
+            ? 'mosque'
+            : activeLayer.layingMode === 'tiles_grid'
+              ? 'tiles'
+              : 'roll',
+      pricePerM2: payload.pricePerM2,
+      rollWidthM: baseCat?.rollWidthM ?? 4,
+      rollLengthM: baseCat?.rollLengthM ?? 25,
+      patternRepeatM: baseCat?.patternRepeatM ?? (activeLayer.tileSizeM || 1),
+      pileDirection: baseCat?.pileDirection ?? 'directional',
+      specs: `توليفة ألوان مخصصة (${payload.swatches.length} ألوان)`,
+      imageUrl: recoloredDataUrl,
+      textureUrl: recoloredDataUrl,
+      colorRecipe: payload.swatches,
+      createdAt: new Date().toISOString(),
+    };
+
+    const ok = await persistCatalog([savedItem, ...catalog]);
+    if (ok) {
+      pushToast('success', `تم حفظ "${savedItem.name}" (${savedItem.sku}) مع وصفة ${payload.swatches.length} ألوان في الكتالوج.`);
+    }
+  };
+
+  const handleSendPaletteToGallery = async (name: string, config: CarpetPaletteConfig) => {
+    const srcImg = rawRugImagesRef.current.get(config.sourceTextureUrl) ?? activePaletteSourceImage;
+    if (!srcImg) {
+      pushToast('error', 'تعذر قراءة الصورة لإرسالها إلى معرض الرولات.');
+      return;
+    }
+    const recoloredDataUrl = recolorImageToDataUrl(srcImg, config, 1024, 'image/jpeg', 0.92);
+    const newRollId = uid('roll-pal');
+    updateGallery((prev) => {
+      const nextIdx = prev.rolls.length;
+      const newRoll = createRollGalleryItem(nextIdx, {
+        id: newRollId,
+        name: name.slice(0, 48),
+        imageUrl: recoloredDataUrl,
+        catalogItemId: activeLayer.catalogItemId,
+        isPlainCarpet: activeLayer.layingMode === 'plain_carpet',
+      });
+      const rolls =
+        prev.rolls.length >= GALLERY_LIMITS.MAX_ROLLS
+          ? [...prev.rolls.slice(0, GALLERY_LIMITS.MAX_ROLLS - 1), newRoll]
+          : [...prev.rolls, newRoll];
+      return {
+        ...prev,
+        rolls,
+        selectedRollId: newRollId,
+      };
+    });
+    pushToast('success', `تم إرسال التوليفة "${name}" إلى معرض الرولات ثلاثي الأبعاد.`);
+    setActivePage('gallery');
+    window.setTimeout(() => {
+      document.querySelector('main')?.scrollTo?.({ top: 0 });
+      window.scrollTo({ top: 0 });
+    }, 30);
   };
 
   const handleAddFurniture = async (asset: FurnitureAsset) => {
@@ -1550,13 +1771,14 @@ export function StudioPage({ store }: StudioPageProps) {
     cutWidthM: studio.cutWidthM,
   });
 
+  const { locale, tr } = useI18n();
   const tools: { id: StudioTool; label: string; icon: typeof SlidersHorizontal }[] = [
-    { id: 'split', label: 'المقارنة', icon: SlidersHorizontal },
-    ...(isNonLegacyAreaRug ? [{ id: 'rug' as StudioTool, label: 'السجادة', icon: Square }] : []),
-    { id: 'pan', label: 'تحريك', icon: Move },
-    { id: 'poly', label: 'حدود الأرضية', icon: Pentagon },
-    { id: 'perspective', label: 'المنظور', icon: Grid },
-    { id: 'prop', label: 'الأثاث', icon: Armchair },
+    { id: 'split', label: tr('المقارنة'), icon: SlidersHorizontal },
+    ...(isNonLegacyAreaRug ? [{ id: 'rug' as StudioTool, label: tr('السجادة'), icon: Square }] : []),
+    { id: 'pan', label: tr('تحريك'), icon: Move },
+    { id: 'poly', label: tr('حدود الأرضية'), icon: Pentagon },
+    { id: 'perspective', label: tr('المنظور'), icon: Grid },
+    { id: 'prop', label: tr('الأثاث'), icon: Armchair },
   ];
 
   // Dynamic desktop split columns (default 70% / 30%, resizable & collapsible)
@@ -1710,10 +1932,10 @@ export function StudioPage({ store }: StudioPageProps) {
   };
 
   return (
-    <div className="space-y-3" data-testid="studio-page">
-      {/* Main 70/30 Studio Split: Preview (+ Swatches on desktop) stays cleanly sticky while Controls flow alongside */}
+    <div className="space-y-3 lg:space-y-0 lg:h-full lg:min-h-0 lg:overflow-hidden" data-testid="studio-page">
+      {/* Main 70/30 Studio Split: Preview + Swatches stay permanently fixed inside desktop viewport while Controls scroll independently */}
       <div
-        className={`grid grid-cols-1 gap-3.5 items-start ${
+        className={`grid grid-cols-1 gap-3.5 items-start lg:items-stretch lg:h-full lg:min-h-0 ${
           prefs.studioPanelVisible ? 'lg:grid-cols-[var(--studio-cols)]' : 'lg:grid-cols-1'
         }`}
         style={gridTemplateDesktop}
@@ -1722,7 +1944,7 @@ export function StudioPage({ store }: StudioPageProps) {
           className={
             isFullscreen
               ? 'contents'
-              : `contents ${prefs.studioPanelVisible ? 'lg:block lg:space-y-3 lg:min-w-0 lg:sticky lg:top-[68px] lg:z-20' : 'lg:block lg:space-y-3 lg:min-w-0'}`
+              : 'contents lg:flex lg:flex-col lg:gap-2.5 lg:min-w-0 lg:h-full lg:min-h-0 lg:overflow-hidden'
           }
         >
         {/* Pinned Live Preview Stage */}
@@ -1731,7 +1953,7 @@ export function StudioPage({ store }: StudioPageProps) {
           className={
             isFullscreen
               ? 'fixed inset-0 z-[200] flex flex-col bg-[var(--fp-panel)] p-3 gap-2.5'
-              : 'sticky top-[62px] lg:static z-20 flex flex-col gap-2.5 rounded-2xl border border-[var(--fp-border)] bg-[var(--fp-panel)] p-2.5 lg:p-3'
+              : 'sticky top-[56px] lg:static z-20 flex flex-col gap-2 rounded-2xl border border-[var(--fp-border)] bg-[var(--fp-panel)] p-2.5 lg:p-3 lg:flex-1 lg:min-h-0 lg:overflow-hidden'
           }
         >
           {/* Compact Single-Row Toolbar */}
@@ -1763,8 +1985,8 @@ export function StudioPage({ store }: StudioPageProps) {
                 onClick={undoStudio}
                 disabled={!canUndo}
                 className="grid h-8 w-8 place-items-center rounded-lg border border-[var(--fp-border)] text-[var(--fp-text)] hover:bg-slate-500/10 disabled:opacity-35"
-                title="تراجع (Ctrl+Z)"
-                aria-label="تراجع"
+                title={tr('تراجع (Ctrl+Z)')}
+                aria-label={tr('تراجع')}
               >
                 <Undo2 className="h-3.5 w-3.5" />
               </button>
@@ -1773,8 +1995,8 @@ export function StudioPage({ store }: StudioPageProps) {
                 onClick={redoStudio}
                 disabled={!canRedo}
                 className="grid h-8 w-8 place-items-center rounded-lg border border-[var(--fp-border)] text-[var(--fp-text)] hover:bg-slate-500/10 disabled:opacity-35"
-                title="إعادة (Ctrl+Shift+Z)"
-                aria-label="إعادة"
+                title={tr('إعادة (Ctrl+Y)')}
+                aria-label={tr('إعادة')}
               >
                 <Redo2 className="h-3.5 w-3.5" />
               </button>
@@ -1820,15 +2042,15 @@ export function StudioPage({ store }: StudioPageProps) {
                 title="البدء من جديد (تصفير المشهد الحالي)"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
-                <span className="hidden md:inline">بدء جديد</span>
+                <span className="hidden md:inline">{tr('بدء جديد')}</span>
               </button>
               {!isFullscreen && (
                 <button
                   type="button"
                   onClick={() => setPrefs((p) => ({ ...p, studioPanelVisible: !p.studioPanelVisible }))}
                   className="hidden lg:grid h-8 w-8 place-items-center rounded-lg border border-[var(--fp-border)] text-[var(--fp-text)] hover:bg-slate-500/10"
-                  title={prefs.studioPanelVisible ? 'إخفاء لوحة التحكم' : 'إظهار لوحة التحكم'}
-                  aria-label={prefs.studioPanelVisible ? 'إخفاء لوحة التحكم' : 'إظهار لوحة التحكم'}
+                  title={prefs.studioPanelVisible ? tr('إخفاء لوحة التحكم') : tr('إظهار لوحة التحكم')}
+                  aria-label={prefs.studioPanelVisible ? tr('إخفاء لوحة التحكم') : tr('إظهار لوحة التحكم')}
                 >
                   {prefs.studioPanelVisible ? (
                     <PanelLeftClose className="h-3.5 w-3.5" />
@@ -1845,12 +2067,12 @@ export function StudioPage({ store }: StudioPageProps) {
                     ? 'border-[var(--fp-gold)] bg-[#F5C451] text-[#080F1D]'
                     : 'border-[var(--fp-border)] text-[var(--fp-text)] hover:bg-slate-500/10'
                 }`}
-                aria-label={isFullscreen ? 'خروج من ملء الشاشة' : 'ملء الشاشة'}
+                aria-label={isFullscreen ? tr('خروج من ملء الشاشة') : tr('ملء الشاشة')}
               >
                 {isFullscreen ? (
                   <>
                     <Minimize2 className="h-3.5 w-3.5" />
-                    <span>خروج (Esc)</span>
+                    <span>{tr('خروج (Esc)')}</span>
                   </>
                 ) : (
                   <Maximize2 className="h-3.5 w-3.5" />
@@ -1861,7 +2083,7 @@ export function StudioPage({ store }: StudioPageProps) {
                 data-testid="studio-export-png"
                 onClick={() => handleExportCleanImage('png')}
                 className="flex h-8 items-center gap-1.5 rounded-lg bg-[#10B981] px-2.5 text-xs font-bold text-[#080F1D] hover:brightness-105 whitespace-nowrap"
-                aria-label="تصدير PNG نظيف"
+                aria-label={tr('تصدير PNG نظيف')}
               >
                 <Download className="h-3.5 w-3.5" />
                 <span className="hidden sm:inline">PNG</span>
@@ -1871,14 +2093,14 @@ export function StudioPage({ store }: StudioPageProps) {
                 data-testid="studio-export-jpeg"
                 onClick={() => handleExportCleanImage('jpeg')}
                 className="hidden sm:flex h-8 items-center rounded-lg border border-[var(--fp-border)] px-2 text-xs font-semibold hover:bg-slate-500/10 whitespace-nowrap"
-                aria-label="تصدير JPEG نظيف"
+                aria-label={tr('تصدير JPEG نظيف')}
               >
                 JPG
               </button>
             </div>
           </div>
 
-          {/* Canvas Viewport — pinned height on mobile (38vh) and true 16:9 stage on desktop */}
+          {/* Canvas Viewport — pinned height on mobile (38vh) and flexible full-height viewport on desktop */}
           <div
             ref={stageRef}
             data-testid="studio-canvas-stage"
@@ -1887,8 +2109,8 @@ export function StudioPage({ store }: StudioPageProps) {
               isFullscreen
                 ? 'flex-1 min-h-0'
                 : isNonLegacyAreaRug && effectiveAreaRugLayout.viewMode === 'side_by_side'
-                  ? 'min-h-[340px] lg:min-h-[380px] p-2'
-                  : 'aspect-[16/9] max-h-[38vh] lg:min-h-[260px] lg:max-h-[calc(100vh-235px)]'
+                  ? 'min-h-[340px] lg:flex-1 lg:min-h-[260px] p-2'
+                  : 'aspect-[16/9] max-h-[38vh] lg:aspect-auto lg:flex-1 lg:min-h-[240px] lg:max-h-none'
             }`}
           >
             {isNonLegacyAreaRug && effectiveAreaRugLayout.viewMode === 'blueprint_2d' ? (
@@ -2071,13 +2293,13 @@ export function StudioPage({ store }: StudioPageProps) {
                 onChange={(e) =>
                   updateStudio((prev) => ({ ...prev, compareMode: e.target.value as CompareMode }), true)
                 }
-                aria-label="وضع المقارنة"
+                aria-label={tr('وضع المقارنة')}
                 className="rounded-lg border border-[var(--fp-border)] bg-[var(--fp-surface-alt)] px-2.5 py-1.5 text-xs font-semibold"
               >
-                <option value="before_after">قبل / بعد (فاصل)</option>
-                <option value="two_models">مقارنة موديلين (A / B)</option>
-                <option value="side_by_side">عرض جنباً إلى جنب</option>
-                <option value="single">معاينة منفردة</option>
+                <option value="before_after">{tr('قبل / بعد (فاصل)')}</option>
+                <option value="two_models">{tr('مقارنة موديلين (A / B)')}</option>
+                <option value="side_by_side">{tr('عرض جنباً إلى جنب')}</option>
+                <option value="single">{tr('معاينة منفردة')}</option>
               </select>
 
               {showSecondaryControls && (
@@ -2089,7 +2311,11 @@ export function StudioPage({ store }: StudioPageProps) {
                   }
                   className="rounded-lg border border-[var(--fp-gold)]/50 bg-amber-500/10 px-2.5 py-1.5 text-xs font-bold text-[var(--fp-gold)] whitespace-nowrap"
                 >
-                  التعديل على الجانب {effectiveSide}
+                  {locale === 'ar'
+                    ? `التعديل على الجانب ${effectiveSide}`
+                    : locale === 'tr'
+                      ? `Düzenlenen: Taraf ${effectiveSide}`
+                      : `Editing Side ${effectiveSide}`}
                 </button>
               )}
             </div>
@@ -2097,7 +2323,7 @@ export function StudioPage({ store }: StudioPageProps) {
             <div className="flex items-center gap-2">
               {prefs.studioPanelVisible && !isFullscreen && (
                 <label className="hidden xl:flex items-center gap-1.5 text-[11px] text-[var(--fp-muted)]">
-                  <span>عرض المعاينة</span>
+                  <span>{tr('عرض المعاينة')}</span>
                   <input
                     type="range"
                     min="58"
@@ -2105,7 +2331,7 @@ export function StudioPage({ store }: StudioPageProps) {
                     value={prefs.studioSplitPct}
                     onChange={(e) => setPrefs((p) => ({ ...p, studioSplitPct: Number(e.target.value) }))}
                     className="w-16 accent-[#38BDF8]"
-                    aria-label="نسبة عرض شاشة المعاينة"
+                    aria-label={tr('نسبة عرض شاشة المعاينة')}
                   />
                   <span className="font-num w-8">{prefs.studioSplitPct}%</span>
                 </label>
@@ -2116,7 +2342,7 @@ export function StudioPage({ store }: StudioPageProps) {
                   type="button"
                   onClick={() => setZoom((z) => Math.max(1, Number((z - 0.25).toFixed(2))))}
                   className="grid h-7 w-7 place-items-center rounded border border-[var(--fp-border)] hover:bg-slate-500/10"
-                  aria-label="تصغير المشهد"
+                  aria-label={tr('تصغير المشهد')}
                 >
                   <ZoomOut className="h-3.5 w-3.5" />
                 </button>
@@ -2127,7 +2353,7 @@ export function StudioPage({ store }: StudioPageProps) {
                   type="button"
                   onClick={() => setZoom((z) => Math.min(2.5, Number((z + 0.25).toFixed(2))))}
                   className="grid h-7 w-7 place-items-center rounded border border-[var(--fp-border)] hover:bg-slate-500/10"
-                  aria-label="تكبير المشهد"
+                  aria-label={tr('تكبير المشهد')}
                 >
                   <ZoomIn className="h-3.5 w-3.5" />
                 </button>
@@ -2138,8 +2364,8 @@ export function StudioPage({ store }: StudioPageProps) {
                     setPan({ x: 0, y: 0 });
                   }}
                   className="grid h-7 w-7 place-items-center rounded border border-[var(--fp-border)] hover:bg-slate-500/10"
-                  aria-label="إعادة تعيين التكبير والموضع"
-                  title="إعادة تعيين التكبير"
+                  aria-label={tr('إعادة تعيين التكبير والموضع')}
+                  title={tr('إعادة تعيين التكبير')}
                 >
                   <RotateCcw className="h-3 w-3" />
                 </button>
@@ -2152,30 +2378,30 @@ export function StudioPage({ store }: StudioPageProps) {
         {!isFullscreen && (
           <section
             data-testid="studio-swatch-library"
-            className="rounded-2xl border border-[var(--fp-border)] bg-[var(--fp-surface)] p-2.5 lg:p-3 no-print"
+            className="shrink-0 rounded-2xl border border-[var(--fp-border)] bg-[var(--fp-surface)] p-2 lg:p-2.5 no-print"
           >
-            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
               <div className="flex items-baseline gap-2 flex-wrap">
-                <h2 className="text-xs lg:text-sm font-bold text-[var(--fp-gold)]">مكتبة الخامات السريعة</h2>
+                <h2 className="text-xs lg:text-sm font-bold text-[var(--fp-gold)]">{tr('مكتبة الخامات السريعة')}</h2>
                 {showSecondaryControls && (
                   <span data-testid="studio-swatch-side-label" className="text-[11px] text-[var(--fp-muted)]">
-                    الجانب {effectiveSide}
+                    {formatSideLabel(locale, effectiveSide)}
                   </span>
                 )}
               </div>
               <label className="relative flex items-center">
-                <Search className="pointer-events-none absolute right-2.5 h-3.5 w-3.5 text-[var(--fp-muted)]" />
+                <Search className="pointer-events-none absolute start-2.5 h-3.5 w-3.5 text-[var(--fp-muted)]" />
                 <input
                   type="text"
                   value={swatchQuery}
                   onChange={(e) => setSwatchQuery(e.target.value)}
-                  placeholder="بحث عن خامة أو SKU..."
-                  className="w-44 lg:w-48 rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] py-1 pr-8 pl-2.5 text-xs"
+                  placeholder={tr('بحث عن خامة أو SKU...')}
+                  className="w-44 lg:w-48 rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] py-1 ps-8 pe-2.5 text-xs"
                 />
               </label>
             </div>
 
-            <div className="flex gap-2 overflow-x-auto fp-scroll pb-1">
+            <div className="flex gap-2 overflow-x-auto fp-scroll pb-0.5">
               {filteredSwatches.map((item) => {
                 const active = activeLayer.catalogItemId === item.id;
                 return (
@@ -2183,7 +2409,7 @@ export function StudioPage({ store }: StudioPageProps) {
                     key={item.id}
                     type="button"
                     onClick={() => handleApplyCatalog(item)}
-                    className={`group flex w-32 shrink-0 flex-col overflow-hidden rounded-xl border text-right transition-all ${
+                    className={`group flex w-32 shrink-0 flex-col overflow-hidden rounded-xl border text-start transition-all ${
                       active
                         ? 'border-[var(--fp-gold)] ring-2 ring-[var(--fp-gold)]/35'
                         : 'border-[var(--fp-border)] hover:border-[var(--fp-cyan)]'
@@ -2192,13 +2418,13 @@ export function StudioPage({ store }: StudioPageProps) {
                     <img
                       src={item.textureUrl || item.imageUrl}
                       alt={item.name}
-                      className="h-12 w-full object-cover"
+                      className="h-10 lg:h-11 w-full object-cover"
                       referrerPolicy="no-referrer"
                     />
                     <div className="bg-[var(--fp-surface-alt)] px-2 py-1">
                       <div className="truncate text-[11px] font-bold">{item.name}</div>
                       <div className="text-[10px] text-[var(--fp-muted)] truncate">
-                        {item.category} · <span className="font-num">{item.rollWidthM}m</span>
+                        {tr(item.category)} · <span className="font-num">{item.rollWidthM}m</span>
                       </div>
                     </div>
                   </button>
@@ -2209,12 +2435,12 @@ export function StudioPage({ store }: StudioPageProps) {
         )}
         </div>
 
-        {/* Full-height Controls Sidebar (~30%) so Sticky Preview remains pinned cleanly */}
+        {/* Independently scrollable Controls Sidebar (~30%) separated cleanly from pinned Preview */}
         {prefs.studioPanelVisible && (
           <aside
             data-testid="studio-controls-sidebar"
-            className="min-w-0 fp-scroll lg:pl-1"
-            aria-label="أدوات تخصيص الاستوديو"
+            className="min-w-0 fp-scroll lg:h-full lg:overflow-y-auto lg:overscroll-contain lg:pe-1.5 lg:pb-8"
+            aria-label={tr('أدوات تخصيص الاستوديو')}
           >
             <StudioControls
               studio={studio}
@@ -2227,6 +2453,13 @@ export function StudioPage({ store }: StudioPageProps) {
               onOpenRectifyModal={(rugId) => setRectifyModalRugId(rugId)}
               onOpenPlainCarpetRectify={() => setPlainCarpetRectifyOpen(true)}
               onSavePlainCarpetToCatalog={handleSavePlainCarpetToCatalog}
+              paletteSourceUrl={activePaletteSourceUrl}
+              paletteSourceImage={activePaletteSourceImage}
+              paletteTargetLabel={activePaletteTargetLabel}
+              onUpdatePalette={handleUpdatePalette}
+              onSavePaletteToCatalog={handleSavePaletteToCatalog}
+              onSendPaletteToGallery={handleSendPaletteToGallery}
+              onNotify={pushToast}
               onActivateRugTool={() => setActiveTool('rug')}
               onUploadRugAltTexture={handleUploadRugAltTexture}
               onSelectScene={handleSelectScene}

@@ -155,6 +155,7 @@ export async function idbClearAll(): Promise<StorageResult<void>> {
 
 const DEFAULT_PREFS: UiPreferences = {
   theme: 'dark',
+  locale: 'ar',
   sidebarCollapsed: false,
   studioSplitPct: 70,
   studioPanelVisible: true,
@@ -167,6 +168,7 @@ export function loadUiPrefs(): UiPreferences {
     const parsed = JSON.parse(raw) as Partial<UiPreferences>;
     return {
       theme: parsed.theme === 'light' ? 'light' : 'dark',
+      locale: parsed.locale === 'en' || parsed.locale === 'tr' ? parsed.locale : 'ar',
       sidebarCollapsed: Boolean(parsed.sidebarCollapsed),
       studioSplitPct:
         typeof parsed.studioSplitPct === 'number' && parsed.studioSplitPct >= 55 && parsed.studioSplitPct <= 82

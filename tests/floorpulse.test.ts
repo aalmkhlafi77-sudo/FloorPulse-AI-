@@ -70,6 +70,7 @@ import {
 import { resolveHydrationState } from '../src/services/storage/hydration';
 import { resolveLayerRepeatMeters } from '../src/engines/visualization/floorRenderer';
 import {
+  applyBulkRollUpdate,
   applyMaterialSourceToRoll,
   applyRollCropUpdate,
   applyRollOrientationUpdate,
@@ -3761,6 +3762,333 @@ test('FP14-06: Backup v2 round-trips all FP14 gallery & plain carpet fields and 
     false,
   );
 });
+
+test('FP15-01: OKLab round-trip accuracy and chrominance-weighted shadow distance', async () => {
+  const {
+    srgbToOklab,
+    oklabToSrgb,
+    weightedDyeDistance,
+  } = await import('../src/engines/visualization/carpetPaletteEngine');
+
+  const samples: [number, number, number][] = [
+    [255, 255, 255],
+    [0, 0, 0],
+    [18, 52, 86],
+    [194, 152, 102],
+    [45, 118, 84],
+    [142, 62, 48],
+  ];
+  for (const [r, g, b] of samples) {
+    const lab = srgbToOklab(r, g, b);
+    const out = oklabToSrgb(lab.L, lab.a, lab.b);
+    assert.ok(Math.abs(out.r - r) <= 1 && Math.abs(out.g - g) <= 1 && Math.abs(out.b - b) <= 1);
+  }
+
+  // Sunlit olive vs shadowed olive must be closer than sunlit olive vs sunlit navy
+  const oliveLight = srgbToOklab(132, 146, 98);
+  const oliveShadow = srgbToOklab(86, 96, 62);
+  const navyLight = srgbToOklab(68, 98, 146);
+  assert.ok(
+    weightedDyeDistance(oliveLight, oliveShadow, 2.8) <
+      weightedDyeDistance(oliveLight, navyLight, 2.8),
+  );
+});
+
+test('FP15-02: Shadow-resistant extraction merges folds of the same hue into <=8 swatches summing to 100%', async () => {
+  const { extractCarpetPalette } = await import('../src/engines/visualization/carpetPaletteEngine');
+  const W = 40;
+  const H = 30;
+  const rgba = new Uint8ClampedArray(W * H * 4);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const i = (y * W + x) * 4;
+      const shade = 0.72 + 0.28 * Math.sin((x / W) * Math.PI * 2); // simulates folds/shadows
+      if (y < 15) {
+        // Warm beige/sand dye with strong shadow wave
+        rgba[i] = Math.round(212 * shade);
+        rgba[i + 1] = Math.round(186 * shade);
+        rgba[i + 2] = Math.round(142 * shade);
+      } else {
+        // Deep royal navy dye with strong shadow wave
+        rgba[i] = Math.round(38 * shade);
+        rgba[i + 1] = Math.round(68 * shade);
+        rgba[i + 2] = Math.round(118 * shade);
+      }
+      rgba[i + 3] = 255;
+    }
+  }
+
+  const swatches = extractCarpetPalette(rgba, W, H, {
+    maxColors: 6,
+    mergeThreshold: 0.12,
+    chromaWeight: 2.8,
+  });
+  assert.ok(swatches.length >= 2 && swatches.length <= 3, `Expected 2-3 merged hues, got ${swatches.length}`);
+  const totalPct = Math.round(swatches.reduce((acc, s) => acc + s.sharePct, 0) * 10) / 10;
+  assert.equal(totalPct, 100);
+});
+
+test('FP15-03: Swatch merge, lock, replace, preset, and reset helpers work deterministically', async () => {
+  const {
+    applyPalettePreset,
+    formatPaletteRecipeText,
+    mergePaletteSwatches,
+    replacePaletteSwatchColor,
+    resetAllPaletteSwatches,
+    resetPaletteSwatch,
+    togglePaletteSwatchLock,
+  } = await import('../src/engines/visualization/carpetPaletteEngine');
+
+  const base = [
+    { id: 'sw-1', originalHex: '#D8C7A4', targetHex: '#D8C7A4', sharePct: 50, locked: false },
+    { id: 'sw-2', originalHex: '#1A2942', targetHex: '#1A2942', sharePct: 30, locked: false },
+    { id: 'sw-3', originalHex: '#B6955A', targetHex: '#B6955A', sharePct: 20, locked: false },
+  ];
+
+  // Replace + lock sw-1, then apply preset -> sw-1 must stay locked at originalHex!
+  const replaced = replacePaletteSwatchColor(base, 'sw-2', '#164438');
+  assert.equal(replaced[1].targetHex, '#164438');
+  const locked = togglePaletteSwatchLock(replaced, 'sw-1');
+  const withPreset = applyPalettePreset(locked, 'royal_navy');
+  assert.equal(withPreset[0].targetHex, '#D8C7A4');
+  assert.notEqual(withPreset[1].targetHex, '#164438');
+
+  // Reset single & all
+  assert.equal(resetPaletteSwatch(replaced, 'sw-2')[1].targetHex, '#1A2942');
+  assert.equal(resetAllPaletteSwatches(withPreset)[2].targetHex, '#B6955A');
+
+  // Merge sw-3 into sw-2 keeps total 100% and tracks mergedOriginalHexes
+  const merged = mergePaletteSwatches(base, 'sw-3', 'sw-2');
+  assert.equal(merged.length, 2);
+  assert.equal(merged[1].sharePct, 50);
+  assert.deepEqual(merged[1].mergedOriginalHexes, ['#B6955A']);
+
+  const txt = formatPaletteRecipeText('مجلس فاخر', merged);
+  assert.ok(txt.includes('مجلس فاخر') && txt.includes('50.0%'));
+});
+
+test('FP15-04: Non-destructive recoloring preserves tuft luminance relief and respects locked colors', async () => {
+  const { recolorPixelsWithPalette } = await import('../src/engines/visualization/carpetPaletteEngine');
+
+  // 2 pixels of blue dye at different brightness (tuft shadow vs peak) + 1 cream pixel (locked)
+  const src = new Uint8ClampedArray([
+    35, 65, 130, 255,   // dark blue tuft
+    65, 105, 185, 255,  // bright blue tuft
+    230, 220, 200, 255, // cream background (locked)
+  ]);
+  const swatches = [
+    { id: 'sw-1', originalHex: '#3355A0', targetHex: '#187050', sharePct: 67, locked: false },
+    { id: 'sw-2', originalHex: '#E6DCC8', targetHex: '#AA2222', sharePct: 33, locked: true },
+  ];
+
+  const out = recolorPixelsWithPalette(src, swatches, { intensity: 1, shadowPreserve: 0.9 });
+  // Blue shifted clearly toward green (G > B)
+  assert.ok(out[1] > out[2], 'Dark blue tuft should recolor toward green');
+  assert.ok(out[5] > out[6], 'Bright blue tuft should recolor toward green');
+  // Tuft luminance order MUST remain preserved (pixel 1 brighter than pixel 0)
+  const lum0 = out[0] + out[1] + out[2];
+  const lum1 = out[4] + out[5] + out[6];
+  assert.ok(lum1 > lum0, 'Local tuft brightness shading must stay intact after recoloring');
+  // Locked cream pixel stays exact original color
+  assert.equal(out[8], 230);
+  assert.equal(out[9], 220);
+  assert.equal(out[10], 200);
+});
+
+test('FP15-05: Studio undo/redo deep-clones paletteConfig and mergedOriginalHexes', async () => {
+  const {
+    createInitialStudioHistory,
+    pushStudioHistory,
+    stepStudioHistory,
+  } = await import('../src/engines/studio/studioHistory');
+  const baseStudio = createInitialStudioState();
+  const s1 = {
+    ...baseStudio,
+    layerA: {
+      ...baseStudio.layerA,
+      paletteConfig: {
+        enabled: true,
+        sourceTextureUrl: '/assets/textures/emerald-classic-rug.jpg',
+        maxColors: 4,
+        mergeThreshold: 0.1,
+        chromaWeight: 2.6,
+        shadowPreserve: 0.88,
+        intensity: 1,
+        swatches: [
+          { id: 'sw-1', originalHex: '#164438', targetHex: '#164438', sharePct: 60, locked: false, mergedOriginalHexes: ['#0F332A'] },
+          { id: 'sw-2', originalHex: '#D8C7A4', targetHex: '#D8C7A4', sharePct: 40, locked: false },
+        ],
+      },
+    },
+  };
+  let stack = createInitialStudioHistory(s1);
+  const s2 = {
+    ...s1,
+    layerA: {
+      ...s1.layerA,
+      paletteConfig: {
+        ...s1.layerA.paletteConfig!,
+        swatches: [
+          { ...s1.layerA.paletteConfig!.swatches[0], targetHex: '#8E2A2A' },
+          s1.layerA.paletteConfig!.swatches[1],
+        ],
+      },
+    },
+  };
+  stack = pushStudioHistory(stack, s2);
+  const undone = stepStudioHistory(stack, s2, -1);
+  assert.ok(undone);
+  assert.equal(undone!.state.layerA.paletteConfig?.swatches[0].targetHex, '#164438');
+  assert.deepEqual(undone!.state.layerA.paletteConfig?.swatches[0].mergedOriginalHexes, ['#0F332A']);
+});
+
+test('FP15-06: Backup v2 round-trips paletteConfig & Catalog colorRecipe and rejects invalid values', () => {
+  const studio = createInitialStudioState();
+  const recipe = [
+    { id: 'sw-1', originalHex: '#164438', targetHex: '#1A2942', sharePct: 55.5, locked: false },
+    { id: 'sw-2', originalHex: '#D8C7A4', targetHex: '#EFEAE0', sharePct: 44.5, locked: true },
+  ];
+  studio.layerA.paletteConfig = {
+    enabled: true,
+    sourceTextureUrl: '/assets/textures/emerald-classic-rug.jpg',
+    maxColors: 6,
+    mergeThreshold: 0.095,
+    chromaWeight: 2.6,
+    shadowPreserve: 0.88,
+    intensity: 1,
+    swatches: recipe,
+  };
+  const customCatalog = [
+    {
+      ...SEED_CATALOG[0],
+      id: 'mat-pal-1',
+      sku: 'CL-101',
+      colorRecipe: recipe,
+    },
+    ...SEED_CATALOG,
+  ];
+  const ser = serializeAndValidateBackup(
+    buildBackupEnvelope({
+      projects: [],
+      activeProjectId: null,
+      catalog: customCatalog,
+      customScenes: [],
+      schedules: [],
+      studio,
+    }),
+  );
+  assert.equal(ser.ok, true);
+  const parsed = parseAndValidateBackup(ser.json!);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.envelope?.data.studio.layerA.paletteConfig?.swatches[0].targetHex, '#1A2942');
+  assert.equal(parsed.envelope?.data.catalog[0].colorRecipe?.[1].sharePct, 44.5);
+
+  // Reject invalid HEX or >8 swatches
+  const badHexStudio = {
+    ...studio,
+    layerA: {
+      ...studio.layerA,
+      paletteConfig: {
+        ...studio.layerA.paletteConfig!,
+        swatches: [{ ...recipe[0], targetHex: 'NOTHEX' }],
+      },
+    },
+  };
+  assert.equal(
+    serializeAndValidateBackup(
+      buildBackupEnvelope({
+        projects: [],
+        activeProjectId: null,
+        catalog: SEED_CATALOG,
+        customScenes: [],
+        schedules: [],
+        studio: badHexStudio,
+      }),
+    ).ok,
+    false,
+  );
+});
+
+test('FP16-01: applyBulkRollUpdate edits selected subset or all rolls, clamps bounds, syncs repeat cm/count, and guards no-ops', () => {
+  const state = createInitialRollGalleryState(5);
+  const original = state.rolls.map((r) => ({ ...r }));
+  const targetIds = [original[0].id, original[2].id];
+
+  // (a) Update subset of 2 out of 5 rolls
+  const updatedSubset = applyBulkRollUpdate(original, targetIds, {
+    heightM: 5,
+    diameterCm: 64,
+    repeatCountVertical: 5,
+  });
+  for (const idx of [0, 2]) {
+    assert.equal(updatedSubset[idx].heightM, 5);
+    assert.equal(updatedSubset[idx].diameterCm, 64);
+    assert.equal(updatedSubset[idx].scaleMode, 'repeat_count');
+    assert.equal(updatedSubset[idx].repeatCountVertical, 5);
+    assert.equal(updatedSubset[idx].repeatLengthCm, 100);
+  }
+  for (const idx of [1, 3, 4]) {
+    assert.deepEqual(updatedSubset[idx], original[idx]);
+  }
+
+  // (b) Partial patch clamps diameterCm to 120 without touching heightM or repeatCountVertical
+  const clampedDiameter = applyBulkRollUpdate(updatedSubset, [original[0].id], {
+    diameterCm: 200,
+  });
+  assert.equal(clampedDiameter[0].diameterCm, 120);
+  assert.equal(clampedDiameter[0].heightM, 5);
+  assert.equal(clampedDiameter[0].repeatCountVertical, 5);
+  assert.deepEqual(clampedDiameter[2], updatedSubset[2]);
+
+  // (c) Empty targetIds or empty patch returns exact same array reference
+  assert.equal(applyBulkRollUpdate(original, [], { heightM: 6 }), original);
+  assert.equal(applyBulkRollUpdate(original, targetIds, {}), original);
+
+  // (d) Select-all updates every roll cleanly
+  const allIds = original.map((r) => r.id);
+  const updatedAll = applyBulkRollUpdate(original, allIds, {
+    heightM: 6,
+    diameterCm: 40,
+    repeatCountVertical: 6,
+  });
+  for (const r of updatedAll) {
+    assert.equal(r.heightM, 6);
+    assert.equal(r.diameterCm, 40);
+    assert.equal(r.scaleMode, 'repeat_count');
+    assert.equal(r.repeatCountVertical, 6);
+    assert.equal(r.repeatLengthCm, 100);
+  }
+});
+
+test('FP17-01: Multi-language i18n supports ar (RTL), en (LTR), tr (LTR) and preserves dynamic user strings', async () => {
+  const { formatSideLabel, getLocaleDir, normalizeLocale, trText } = await import('../src/i18n/translations');
+
+  assert.equal(normalizeLocale('ar'), 'ar');
+  assert.equal(normalizeLocale('en'), 'en');
+  assert.equal(normalizeLocale('tr'), 'tr');
+  assert.equal(normalizeLocale('fr'), 'ar');
+  assert.equal(normalizeLocale(undefined), 'ar');
+
+  assert.equal(getLocaleDir('ar'), 'rtl');
+  assert.equal(getLocaleDir('en'), 'ltr');
+  assert.equal(getLocaleDir('tr'), 'ltr');
+
+  assert.equal(trText('ar', 'استوديو المعاينة'), 'استوديو المعاينة');
+  assert.equal(trText('en', 'استوديو المعاينة'), 'Preview Studio');
+  assert.equal(trText('tr', 'استوديو المعاينة'), 'Önizleme Stüdyosu');
+
+  assert.equal(trText('en', 'أعلى 90°'), 'Top 90°');
+  assert.equal(trText('tr', 'أعلى 90°'), 'Üstten 90°');
+
+  // Dynamic project/material names must remain untouched
+  assert.equal(trText('en', 'فيلا الياسمين - مجلس خاص'), 'فيلا الياسمين - مجلس خاص');
+  assert.equal(trText('tr', 'فيلا الياسمين - مجلس خاص'), 'فيلا الياسمين - مجلس خاص');
+
+  assert.equal(formatSideLabel('ar', 'B'), 'الجانب B');
+  assert.equal(formatSideLabel('en', 'B'), 'Side B');
+  assert.equal(formatSideLabel('tr', 'B'), 'Taraf B');
+});
+
 
 
 

@@ -166,6 +166,8 @@ export interface CatalogItem {
   totalThicknessMm?: number;
   installPricePerM2?: number;
   underlayPricePerM2?: number;
+  /** Optional 2-8 color dye recipe with % share saved from Studio Palette Recolor. */
+  colorRecipe?: CarpetPaletteSwatch[];
   isSeed?: boolean;
   createdAt: string;
 }
@@ -330,6 +332,26 @@ export interface PlainCarpetConfig {
   colorUniformity?: number;
 }
 
+export interface CarpetPaletteSwatch {
+  id: string;
+  originalHex: string;
+  targetHex: string;
+  sharePct: number;
+  locked: boolean;
+  mergedOriginalHexes?: string[];
+}
+
+export interface CarpetPaletteConfig {
+  enabled: boolean;
+  sourceTextureUrl: string;
+  maxColors: number;
+  mergeThreshold: number;
+  chromaWeight: number;
+  shadowPreserve: number;
+  intensity: number;
+  swatches: CarpetPaletteSwatch[];
+}
+
 export interface MaterialLayerConfig {
   catalogItemId: string | null;
   textureUrl: string;
@@ -363,6 +385,7 @@ export interface MaterialLayerConfig {
   layingMode: LayingMode;
   rugMarginRatio: number;
   plainCarpet?: PlainCarpetConfig;
+  paletteConfig?: CarpetPaletteConfig;
 }
 
 export interface StudioState {
@@ -783,6 +806,7 @@ export interface BackupEnvelope {
 
 export interface UiPreferences {
   theme: 'dark' | 'light';
+  locale?: 'ar' | 'en' | 'tr';
   sidebarCollapsed: boolean;
   studioSplitPct: number;
   studioPanelVisible: boolean;

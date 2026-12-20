@@ -57,6 +57,7 @@ export type GalleryViewPreset =
   | 'texture_detail'
   | 'full_showroom'
   | 'floor_carpet'
+  | 'top_down'
   | 'compare'
   | 'custom';
 
@@ -891,6 +892,38 @@ export const RollGalleryCanvas3D = forwardRef<RollGalleryCanvasHandle, RollGalle
           fov: Math.max(fov, 38),
         };
       }
+      if (preset === 'top_down') {
+        const activeMode: GalleryFloorMode =
+          g.floorMode && g.floorMode !== 'showroom'
+            ? g.floorMode
+            : g.carpetFloorFromSelectedRoll
+              ? 'full'
+              : 'showroom';
+        // Slight Z offset avoids OrbitControls gimbal lock while maintaining a ~90° vertical overhead view
+        const topFov = Math.max(fov, 40);
+        const spanW = Math.max(4.6, layout.totalSpanM + 2.8);
+        const targetZ =
+          activeMode === 'front_area'
+            ? 2.1
+            : activeMode === 'runner'
+              ? 2.7
+              : activeMode === 'unrolled'
+                ? 2.2
+                : activeMode === 'full'
+                  ? 1.9
+                  : 1.3;
+        const heightY =
+          activeMode === 'full'
+            ? Math.max(14, spanW * 1.18 + 6.0)
+            : activeMode === 'runner' || activeMode === 'front_area' || activeMode === 'unrolled'
+              ? Math.max(12.5, spanW * 1.1 + 5.2)
+              : Math.max(12.5, spanW * 1.12 + 5.2);
+        return {
+          camPos: new THREE.Vector3(0, heightY, targetZ + 0.08),
+          target: new THREE.Vector3(0, 0.0, targetZ),
+          fov: topFov,
+        };
+      }
       if (preset === 'front') {
         const dist = layout.cameraDistance * 0.96;
         return {
@@ -1474,10 +1507,10 @@ export const RollGalleryCanvas3D = forwardRef<RollGalleryCanvasHandle, RollGalle
       controls.target.copy(initCam.target);
       controls.enableDamping = !isSoftwareGl;
       controls.dampingFactor = 0.07;
-      controls.minPolarAngle = 0.12;
+      controls.minPolarAngle = 0.01;
       controls.maxPolarAngle = Math.PI * 0.492;
       controls.minDistance = 0.72;
-      controls.maxDistance = 36;
+      controls.maxDistance = 42;
       controls.update();
 
       const stageGroup = new THREE.Group();
@@ -2108,8 +2141,13 @@ export const RollGalleryCanvas3D = forwardRef<RollGalleryCanvasHandle, RollGalle
         const lighting = resolveEffectiveLighting(g);
         const isAccurate = lighting.displayMode === 'accurate' || lighting.preserveOriginalColor;
 
+        const isTopDown = viewPresetRef.current === 'top_down';
         scene.background = new THREE.Color(theme.bgHex);
-        scene.fog = new THREE.Fog(theme.fogHex, theme.isCyclorama ? 24 : 18, theme.isCyclorama ? 62 : 52);
+        scene.fog = new THREE.Fog(
+          theme.fogHex,
+          isTopDown ? 48 : theme.isCyclorama ? 24 : 18,
+          isTopDown ? 95 : theme.isCyclorama ? 62 : 52,
+        );
 
         renderer.toneMapping = isAccurate ? THREE.NoToneMapping : THREE.ACESFilmicToneMapping;
         renderer.toneMappingExposure = isAccurate ? 1.0 : Math.min(1.15, lighting.exposure * 0.72);
@@ -2249,6 +2287,11 @@ export const RollGalleryCanvas3D = forwardRef<RollGalleryCanvasHandle, RollGalle
         const backWallW = Math.max(26, plinthW + 18);
         const backWallH = Math.max(8.2, layout.maxHeightM + 3.6);
 
+        const backwallGroup = new THREE.Group();
+        backwallGroup.name = 'gallery-backwall';
+        backwallGroup.visible = viewPresetRef.current !== 'top_down';
+        stageGroup.add(backwallGroup);
+
         if (theme.isCyclorama) {
           // Clean seamless studio cyclorama curve
           const cycMat = new THREE.MeshStandardMaterial({
@@ -2259,7 +2302,7 @@ export const RollGalleryCanvas3D = forwardRef<RollGalleryCanvasHandle, RollGalle
           });
           const cycWall = new THREE.Mesh(new THREE.PlaneGeometry(backWallW, backWallH), cycMat);
           cycWall.position.set(0, backWallH / 2, wallZ);
-          stageGroup.add(cycWall);
+          backwallGroup.add(cycWall);
         } else {
           const wallTex = createWallPanelTexture(theme);
           const backWall = new THREE.Mesh(
@@ -2267,7 +2310,7 @@ export const RollGalleryCanvas3D = forwardRef<RollGalleryCanvasHandle, RollGalle
             new THREE.MeshStandardMaterial({ map: wallTex, roughness: 0.88, metalness: 0.04 }),
           );
           backWall.position.set(0, backWallH / 2, wallZ);
-          stageGroup.add(backWall);
+          backwallGroup.add(backWall);
 
           // Recessed hero bay panel directly behind rolls
           const heroBackdrop = new THREE.Mesh(
@@ -2279,7 +2322,7 @@ export const RollGalleryCanvas3D = forwardRef<RollGalleryCanvasHandle, RollGalle
             PLINTH_HEIGHT_M + (layout.maxHeightM + 0.5) / 2,
             -(layout.maxDiameterM * 0.5 + 0.34),
           );
-          stageGroup.add(heroBackdrop);
+          backwallGroup.add(heroBackdrop);
 
           // Framing architectural pilasters
           const pilasterGeo = new THREE.BoxGeometry(0.24, backWallH, 0.3);
@@ -2291,8 +2334,19 @@ export const RollGalleryCanvas3D = forwardRef<RollGalleryCanvasHandle, RollGalle
           [-1, 1].forEach((side) => {
             const pil = new THREE.Mesh(pilasterGeo, pilasterMat);
             pil.position.set(side * (plinthW / 2 + 0.34), backWallH / 2, -(layout.maxDiameterM * 0.5 + 0.28));
-            stageGroup.add(pil);
+            backwallGroup.add(pil);
           });
+
+          // Overhead architecture (cornice, LED strip, slatted ceiling, track rail & spot cans)
+          // grouped so 90-degree top-down floor view hides it cleanly for an unobstructed plan view.
+          const overheadGroup = new THREE.Group();
+          overheadGroup.name = 'gallery-overhead';
+          overheadGroup.visible = viewPresetRef.current !== 'top_down';
+          stageGroup.add(overheadGroup);
+
+          const fixtureGain = isAccurate
+            ? 0.85
+            : Math.max(0.18, Math.min(1.25, 0.25 + lighting.directIntensity * 0.75));
 
           // Bronze / walnut architectural cornice beam directly above the hero bay
           const corniceY = PLINTH_HEIGHT_M + layout.maxHeightM + 0.28;
@@ -2305,18 +2359,19 @@ export const RollGalleryCanvas3D = forwardRef<RollGalleryCanvasHandle, RollGalle
             }),
           );
           cornice.position.set(0, corniceY, -0.06);
-          stageGroup.add(cornice);
+          overheadGroup.add(cornice);
 
           // Warm concealed LED linear strip under cornice (matches reference showroom & premium gallery)
           if (theme.ledIntensity > 0.05) {
+            const ledCol = new THREE.Color(theme.ledHex).multiplyScalar(fixtureGain);
             const ledStrip = new THREE.Mesh(
               new THREE.BoxGeometry(plinthW + 0.62, 0.022, 0.05),
               new THREE.MeshBasicMaterial({
-                color: theme.ledHex,
+                color: ledCol,
               }),
             );
             ledStrip.position.set(0, corniceY - 0.105, 0.16);
-            stageGroup.add(ledStrip);
+            overheadGroup.add(ledStrip);
           }
 
           // Industrial slatted ceiling & steel trusses + glowing track spotlight cans (clearly visible in hero frame)
@@ -2327,7 +2382,7 @@ export const RollGalleryCanvas3D = forwardRef<RollGalleryCanvasHandle, RollGalle
           );
           ceilingDeck.rotation.x = Math.PI / 2;
           ceilingDeck.position.set(0, ceilY, 1.8);
-          stageGroup.add(ceilingDeck);
+          overheadGroup.add(ceilingDeck);
 
           // Subtle overhead rafters / slats
           const slatGeo = new THREE.BoxGeometry(backWallW, 0.08, 0.14);
@@ -2335,7 +2390,7 @@ export const RollGalleryCanvas3D = forwardRef<RollGalleryCanvasHandle, RollGalle
           for (let r = 0; r < 7; r++) {
             const slat = new THREE.Mesh(slatGeo, slatMat);
             slat.position.set(0, ceilY - 0.06, -1.2 + r * 0.95);
-            stageGroup.add(slat);
+            overheadGroup.add(slat);
           }
 
           // Track lighting rail + glowing warm lenses
@@ -2344,7 +2399,7 @@ export const RollGalleryCanvas3D = forwardRef<RollGalleryCanvasHandle, RollGalle
             new THREE.MeshStandardMaterial({ color: 0x0b0d11, roughness: 0.35, metalness: 0.7 }),
           );
           trackBar.position.set(0, ceilY - 0.2, 1.7);
-          stageGroup.add(trackBar);
+          overheadGroup.add(trackBar);
 
           const fixtureGeo = new THREE.CylinderGeometry(0.056, 0.068, 0.16, 12);
           const fixtureMat = new THREE.MeshStandardMaterial({
@@ -2352,14 +2407,16 @@ export const RollGalleryCanvas3D = forwardRef<RollGalleryCanvasHandle, RollGalle
             roughness: 0.3,
             metalness: 0.72,
           });
-          const lensMat = new THREE.MeshBasicMaterial({ color: theme.spotColor });
+          const lensMat = new THREE.MeshBasicMaterial({
+            color: new THREE.Color(theme.spotColor).multiplyScalar(fixtureGain),
+          });
           const fixtureCount = Math.max(5, Math.min(9, g.rolls.length + 1));
           for (let f = 0; f < fixtureCount; f++) {
             const fx = (-0.48 + (0.96 * f) / (fixtureCount - 1)) * (plinthW + 2.6);
             const can = new THREE.Mesh(fixtureGeo, fixtureMat);
             can.position.set(fx, ceilY - 0.31, 1.7);
             can.rotation.x = Math.PI / 5;
-            stageGroup.add(can);
+            overheadGroup.add(can);
 
             const lens = new THREE.Mesh(new THREE.CircleGeometry(0.048, 12), lensMat);
             lens.position.set(0, -0.082, 0);
@@ -2718,11 +2775,25 @@ export const RollGalleryCanvas3D = forwardRef<RollGalleryCanvasHandle, RollGalle
       threeRef.current?.updateProjectedLabelsNow();
     }, [gallery.labelMode, gallery.showMaterialNames]);
 
-    // Update camera when view preset, FOV, or layout changes
+    // Update camera when view preset, FOV, floor mode, or layout changes
     useEffect(() => {
       const ctx = threeRef.current;
       const container = containerRef.current;
       if (!ctx || !container) return;
+      const isTopDown = viewPreset === 'top_down';
+      const overhead = ctx.stageGroup.getObjectByName('gallery-overhead');
+      if (overhead) {
+        overhead.visible = !isTopDown;
+      }
+      const backwall = ctx.stageGroup.getObjectByName('gallery-backwall');
+      if (backwall) {
+        backwall.visible = !isTopDown;
+      }
+      if (ctx.scene.fog && ctx.scene.fog instanceof THREE.Fog) {
+        const theme = TEMPLATE_THEMES[gallery.template] ?? TEMPLATE_THEMES.dark_showroom;
+        ctx.scene.fog.near = isTopDown ? 48 : theme.isCyclorama ? 24 : 18;
+        ctx.scene.fog.far = isTopDown ? 95 : theme.isCyclorama ? 62 : 52;
+      }
       const aspect = (container.clientWidth || 16) / Math.max(1, container.clientHeight || 9);
       const { camPos, target, fov } = computeDesiredCamera(gallery, viewPreset, aspect);
       ctx.camera.fov = fov;
@@ -2737,20 +2808,32 @@ export const RollGalleryCanvas3D = forwardRef<RollGalleryCanvasHandle, RollGalle
         ctx.transitionActive = false;
       }
       ctx.requestRender();
-    }, [viewPreset, gallery.rolls.length, gallery.spacingCm, gallery.selectedRollId, gallery.cameraFovDeg]);
+    }, [
+      viewPreset,
+      gallery.rolls.length,
+      gallery.spacingCm,
+      gallery.selectedRollId,
+      gallery.cameraFovDeg,
+      gallery.floorMode,
+      gallery.carpetFloorFromSelectedRoll,
+      gallery.template,
+    ]);
 
     const firstRollHeight = gallery.rolls[0]?.heightM ?? 4;
     const isCompareOrDetail =
       viewPreset === 'closeup' || viewPreset === 'compare' || viewPreset === 'texture_detail';
     const activeLabelMode: GalleryLabelMode =
       gallery.labelMode ?? (gallery.showMaterialNames ? 'names' : 'clean');
+    const isTopDownPreset = viewPreset === 'top_down';
     const showOverlayTitle =
       !isCompareOrDetail &&
+      !isTopDownPreset &&
       gallery.showCollectionTitle &&
       gallery.collectionName.trim() &&
       activeLabelMode !== 'clean';
     const showOverlayGauge =
       !isCompareOrDetail &&
+      !isTopDownPreset &&
       gallery.showHeightIndicator &&
       gallery.rolls.length > 0 &&
       activeLabelMode !== 'clean' &&

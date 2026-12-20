@@ -1,4 +1,5 @@
 import { ChangeEvent, useMemo, useState } from 'react';
+import { useI18n } from '../../i18n/I18nContext';
 import {
   Upload,
   RotateCcw,
@@ -25,6 +26,7 @@ import {
   AreaRugLayoutState,
   AreaRugShape,
   BlendModeOption,
+  CarpetPaletteConfig,
   CatalogItem,
   FurnitureAsset,
   HallLayoutPattern,
@@ -66,6 +68,10 @@ import {
   PlainCarpetCatalogSavePayload,
   PlainCarpetPanel,
 } from './PlainCarpetPanel';
+import {
+  CarpetPalettePanel,
+  PaletteCatalogSavePayload,
+} from './CarpetPalettePanel';
 
 interface StudioControlsProps {
   studio: StudioState;
@@ -81,6 +87,13 @@ interface StudioControlsProps {
   onOpenRectifyModal: (rugId: string) => void;
   onOpenPlainCarpetRectify: () => void;
   onSavePlainCarpetToCatalog: (payload: PlainCarpetCatalogSavePayload) => Promise<void> | void;
+  paletteSourceUrl: string;
+  paletteSourceImage: HTMLImageElement | null;
+  paletteTargetLabel?: string;
+  onUpdatePalette: (config: CarpetPaletteConfig | undefined, recordHistory?: boolean) => void;
+  onSavePaletteToCatalog: (payload: PaletteCatalogSavePayload) => Promise<void> | void;
+  onSendPaletteToGallery: (name: string, config: CarpetPaletteConfig) => Promise<void> | void;
+  onNotify: (kind: 'success' | 'info' | 'error', msg: string) => void;
   onActivateRugTool: () => void;
   onUploadRugAltTexture: (e: ChangeEvent<HTMLInputElement>) => void;
   onSelectScene: (scene: RoomScene) => void;
@@ -139,6 +152,13 @@ export function StudioControls({
   onOpenRectifyModal,
   onOpenPlainCarpetRectify,
   onSavePlainCarpetToCatalog,
+  paletteSourceUrl,
+  paletteSourceImage,
+  paletteTargetLabel,
+  onUpdatePalette,
+  onSavePaletteToCatalog,
+  onSendPaletteToGallery,
+  onNotify,
   onActivateRugTool,
   onUploadRugAltTexture,
   onSelectScene,
@@ -168,6 +188,7 @@ export function StudioControls({
   onSelectProp,
   onSendToCalculator,
 }: StudioControlsProps) {
+  const { tr } = useI18n();
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({
     scenes: true,
     materials: true,
@@ -285,7 +306,7 @@ export function StudioControls({
       {/* 1. Scenes & Room Dimensions */}
       <AccordionGroup
         id="scenes"
-        title="المشاهد والغرف"
+        title={tr('المشاهد والغرف')}
         meta={`${allScenes.length} مشهد`}
         open={openGroups.scenes}
         onToggle={toggleGroup}
@@ -433,7 +454,7 @@ export function StudioControls({
       {/* 2. Materials & Laying Modes */}
       <AccordionGroup
         id="materials"
-        title="الخامات والكتالوج"
+        title={tr('الخامات والكتالوج')}
         meta={showSideBadge ? `الجانب ${effectiveSide}` : undefined}
         open={openGroups.materials}
         onToggle={toggleGroup}
@@ -451,7 +472,7 @@ export function StudioControls({
                   : 'border-[var(--fp-border)] text-[var(--fp-muted)] hover:text-[var(--fp-text)]'
               }`}
             >
-              {m.label}
+              {tr(m.label)}
             </button>
           ))}
         </div>
@@ -1787,12 +1808,25 @@ export function StudioControls({
             </button>
           )}
         </div>
+
+        {activeLayer.layingMode !== 'blank' && paletteSourceUrl && (
+          <CarpetPalettePanel
+            activeLayer={activeLayer}
+            sourceTextureUrl={paletteSourceUrl}
+            sourceImage={paletteSourceImage}
+            targetLabel={paletteTargetLabel}
+            onUpdatePalette={onUpdatePalette}
+            onSaveToCatalog={onSavePaletteToCatalog}
+            onSendToGallery={onSendPaletteToGallery}
+            onNotify={onNotify}
+          />
+        )}
       </AccordionGroup>
 
       {/* 3. Floor Boundary & Mask */}
       <AccordionGroup
         id="boundary"
-        title="حدود الأرضية والحجب"
+        title={tr('حدود الأرضية والحجب')}
         meta={`${studio.floorPoly.length} نقطة`}
         open={openGroups.boundary}
         onToggle={toggleGroup}
@@ -1879,7 +1913,7 @@ export function StudioControls({
       {/* 4. Furniture & Layers */}
       <AccordionGroup
         id="furniture"
-        title="الأثاث والطبقات"
+        title={tr('الأثاث والطبقات')}
         meta={`${furnitureAssets.length} عنصر`}
         open={openGroups.furniture}
         onToggle={toggleGroup}
@@ -2084,7 +2118,7 @@ export function StudioControls({
       {/* 5. Perspective & Scale */}
       <AccordionGroup
         id="perspective"
-        title="المنظور والمقياس"
+        title={tr('المنظور والمقياس')}
         meta={`${activeLayer.tileSizeM.toFixed(1)}m`}
         open={openGroups.perspective}
         onToggle={toggleGroup}
@@ -2240,7 +2274,7 @@ export function StudioControls({
       {/* 6. Lighting & Shadows */}
       <AccordionGroup
         id="lighting"
-        title="الإضاءة والظلال"
+        title={tr('الإضاءة والظلال')}
         meta={`${Math.round(activeLayer.opacity * 100)}%`}
         open={openGroups.lighting}
         onToggle={toggleGroup}
@@ -2257,7 +2291,7 @@ export function StudioControls({
                   : 'border-[var(--fp-border)] text-[var(--fp-muted)]'
               }`}
             >
-              {bm.label}
+              {tr(bm.label)}
             </button>
           ))}
         </div>
@@ -2294,7 +2328,7 @@ export function StudioControls({
       {/* 7. Rotation & Position */}
       <AccordionGroup
         id="position"
-        title="التدوير والموضع"
+        title={tr('التدوير والموضع')}
         meta={`${activeLayer.rotationDeg}°`}
         open={openGroups.position}
         onToggle={toggleGroup}

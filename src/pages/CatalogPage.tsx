@@ -755,6 +755,49 @@ export function CatalogPage({ store }: CatalogPageProps) {
                   </div>
                   <h3 className="mt-0.5 text-sm font-bold">{item.name}</h3>
                   <p className="mt-0.5 text-[11px] text-[var(--fp-muted)]">{item.specs || item.color}</p>
+                  {item.colorRecipe && item.colorRecipe.length > 0 && (
+                    <div
+                      data-testid={`catalog-color-recipe-${item.id}`}
+                      className="mt-1.5 space-y-1"
+                      title={item.colorRecipe.map((s) => `${s.targetHex} (${s.sharePct.toFixed(1)}%)`).join(' · ')}
+                    >
+                      <div className="flex items-center gap-1">
+                        <div className="flex h-2.5 flex-1 overflow-hidden rounded border border-[var(--fp-border)]">
+                          {item.colorRecipe.map((sw) => (
+                            <span
+                              key={sw.id}
+                              style={{
+                                width: `${Math.max(4, sw.sharePct)}%`,
+                                backgroundColor: sw.targetHex,
+                              }}
+                            />
+                          ))}
+                        </div>
+                        <span className="shrink-0 text-[9.5px] font-bold font-num text-[var(--fp-cyan)]">
+                          {item.colorRecipe.length}C
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-1" dir="ltr">
+                        {item.colorRecipe.slice(0, 4).map((sw) => (
+                          <span
+                            key={sw.id}
+                            className="inline-flex items-center gap-1 rounded border border-[var(--fp-border)] bg-[var(--fp-surface-alt)] px-1 py-0.5 text-[9px] font-num text-[var(--fp-muted)]"
+                          >
+                            <span
+                              className="h-2 w-2 rounded-sm border border-white/20"
+                              style={{ backgroundColor: sw.targetHex }}
+                            />
+                            {sw.targetHex} {sw.sharePct.toFixed(0)}%
+                          </span>
+                        ))}
+                        {item.colorRecipe.length > 4 && (
+                          <span className="text-[9px] font-num text-[var(--fp-muted)]">
+                            +{item.colorRecipe.length - 4}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex items-center justify-between border-t border-[var(--fp-border)] pt-2 text-xs">

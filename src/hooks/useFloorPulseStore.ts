@@ -26,6 +26,7 @@ import { cleanGeom } from '../engines/cutting/cuttingEngine';
 import { computeCoverageUnionStats } from '../engines/areaRug/rugGeometry';
 import { resolveEffectiveAreaRugLayout } from '../engines/areaRug/rugPlacement';
 import { resolveEffectiveStudioLayer } from '../engines/studio/studioSide';
+import { getLocaleMeta, normalizeLocale } from '../i18n/translations';
 import {
   idbGet,
   idbSet,
@@ -96,11 +97,15 @@ export function useFloorPulseStore() {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  // Apply light/dark theme class to <html> cleanly
+  // Apply light/dark theme class and locale direction/lang to <html> cleanly
   useEffect(() => {
     const root = document.documentElement;
     if (prefs.theme === 'dark') root.classList.add('dark');
     else root.classList.remove('dark');
+    const meta = getLocaleMeta(normalizeLocale(prefs.locale));
+    root.lang = meta.htmlLang;
+    root.dir = meta.dir;
+    document.title = meta.appTitle;
     saveUiPrefs(prefs);
   }, [prefs]);
 

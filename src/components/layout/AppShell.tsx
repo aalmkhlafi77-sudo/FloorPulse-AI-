@@ -12,30 +12,35 @@ import {
   Moon,
   PanelRightClose,
   PanelRightOpen,
+  PanelLeftClose,
+  PanelLeftOpen,
   Menu,
   X,
   AlertTriangle,
   PlusCircle,
   Columns3,
+  Globe,
 } from 'lucide-react';
 import { AppPage, StorageStatus, UiPreferences } from '../../types';
+import { useI18n } from '../../i18n/I18nContext';
+import { AppLocale, SUPPORTED_LOCALES } from '../../i18n/translations';
 
 interface NavItem {
   id: AppPage;
-  label: string;
+  labelKey: string;
   icon: typeof LayoutDashboard;
 }
 
 const NAV_ITEMS: NavItem[] = [
-  { id: 'dashboard', label: 'لوحة التحكم', icon: LayoutDashboard },
-  { id: 'studio', label: 'استوديو المعاينة', icon: Sparkles },
-  { id: 'gallery', label: 'معرض الرولات', icon: Columns3 },
-  { id: 'calculator', label: 'حاسبة القص', icon: Ruler },
-  { id: 'catalog', label: 'الكتالوج والخامات', icon: Layers },
-  { id: 'projects', label: 'المشاريع والعروض', icon: FolderKanban },
-  { id: 'tracking', label: 'تتبع القطع QR', icon: QrCode },
-  { id: 'schedule', label: 'التركيب والضمان', icon: CalendarCheck },
-  { id: 'settings', label: 'الإعدادات والنسخ', icon: Settings },
+  { id: 'dashboard', labelKey: 'لوحة التحكم', icon: LayoutDashboard },
+  { id: 'studio', labelKey: 'استوديو المعاينة', icon: Sparkles },
+  { id: 'gallery', labelKey: 'معرض الرولات', icon: Columns3 },
+  { id: 'calculator', labelKey: 'حاسبة القص', icon: Ruler },
+  { id: 'catalog', labelKey: 'الكتالوج والخامات', icon: Layers },
+  { id: 'projects', labelKey: 'المشاريع والعروض', icon: FolderKanban },
+  { id: 'tracking', labelKey: 'تتبع القطع QR', icon: QrCode },
+  { id: 'schedule', labelKey: 'التركيب والضمان', icon: CalendarCheck },
+  { id: 'settings', labelKey: 'الإعدادات والنسخ', icon: Settings },
 ];
 
 interface AppShellProps {
@@ -44,6 +49,8 @@ interface AppShellProps {
   prefs: UiPreferences;
   onToggleTheme: () => void;
   onToggleSidebar: () => void;
+  onSelectLocale: (locale: AppLocale) => void;
+  lockViewport?: boolean;
   storageStatus: StorageStatus;
   activeProjectName?: string;
   onOpenNewProject?: () => void;
@@ -56,14 +63,19 @@ export function AppShell({
   prefs,
   onToggleTheme,
   onToggleSidebar,
+  onSelectLocale,
+  lockViewport = false,
   storageStatus,
   activeProjectName,
   onOpenNewProject,
   children,
 }: AppShellProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const { locale, dir, tr } = useI18n();
+  const isLtr = dir === 'ltr';
 
-  const activeTitle = NAV_ITEMS.find((n) => n.id === activePage)?.label ?? 'FloorPulse AI';
+  const activeNav = NAV_ITEMS.find((n) => n.id === activePage);
+  const activeTitle = activeNav ? tr(activeNav.labelKey) : 'FloorPulse AI';
 
   const handleNav = (id: AppPage) => {
     onSelectPage(id);
@@ -71,20 +83,24 @@ export function AppShell({
   };
 
   return (
-    <div className="flex min-h-screen w-full bg-[var(--fp-bg)] text-[var(--fp-text)]">
-      {/* Desktop collapsible sidebar (RTL start = right side) */}
+    <div
+      className={`flex w-full bg-[var(--fp-bg)] text-[var(--fp-text)] ${
+        lockViewport ? 'min-h-screen lg:h-screen lg:overflow-hidden' : 'min-h-screen'
+      }`}
+    >
+      {/* Desktop collapsible sidebar (logical start edge: right in RTL, left in LTR) */}
       <aside
-        className={`hidden lg:flex flex-col shrink-0 border-l border-[var(--fp-border)] bg-[var(--fp-surface-alt)] transition-[width] duration-200 sticky top-0 h-screen no-print ${
+        className={`hidden lg:flex flex-col shrink-0 border-e border-[var(--fp-border)] bg-[var(--fp-surface-alt)] transition-[width] duration-200 sticky top-0 h-screen no-print ${
           prefs.sidebarCollapsed ? 'w-[72px]' : 'w-[236px]'
         }`}
-        aria-label="التنقل الرئيسي"
+        aria-label={tr('التنقل الرئيسي')}
       >
         <div className="flex h-14 items-center justify-between border-b border-[var(--fp-border)] px-3">
           {!prefs.sidebarCollapsed && (
             <button
               type="button"
               onClick={() => handleNav('dashboard')}
-              className="flex items-center gap-2.5 text-right whitespace-nowrap shrink-0"
+              className="flex items-center gap-2.5 text-start whitespace-nowrap shrink-0"
             >
               <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-[#0E7490] text-xs font-extrabold text-white font-num">
                 FP
@@ -98,10 +114,16 @@ export function AppShell({
             type="button"
             onClick={onToggleSidebar}
             className="grid h-9 w-9 shrink-0 place-items-center rounded-lg text-[var(--fp-muted)] hover:bg-slate-500/10 hover:text-[var(--fp-text)] mx-auto"
-            aria-label={prefs.sidebarCollapsed ? 'توسيع القائمة الجانبية' : 'طي القائمة الجانبية'}
-            title={prefs.sidebarCollapsed ? 'توسيع القائمة' : 'طي القائمة'}
+            aria-label={prefs.sidebarCollapsed ? tr('توسيع القائمة الجانبية') : tr('طي القائمة الجانبية')}
+            title={prefs.sidebarCollapsed ? tr('توسيع القائمة') : tr('طي القائمة')}
           >
-            {prefs.sidebarCollapsed ? (
+            {isLtr ? (
+              prefs.sidebarCollapsed ? (
+                <PanelLeftOpen className="h-4 w-4" />
+              ) : (
+                <PanelLeftClose className="h-4 w-4" />
+              )
+            ) : prefs.sidebarCollapsed ? (
               <PanelRightOpen className="h-4 w-4" />
             ) : (
               <PanelRightClose className="h-4 w-4" />
@@ -110,8 +132,9 @@ export function AppShell({
         </div>
 
         <nav className="flex-1 overflow-y-auto fp-scroll px-2.5 py-3 space-y-1">
-          {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
+          {NAV_ITEMS.map(({ id, labelKey, icon: Icon }) => {
             const active = activePage === id;
+            const label = tr(labelKey);
             return (
               <button
                 key={id}
@@ -136,9 +159,9 @@ export function AppShell({
           {!prefs.sidebarCollapsed ? (
             <div className="space-y-1 text-[11px] text-[var(--fp-muted)]">
               <p className="font-semibold text-[var(--fp-text)] truncate">
-                عبدالله المخلافي
+                {tr('عبدالله المخلافي')}
               </p>
-              <p>تطبيق محلي مستقل</p>
+              <p>{tr('تطبيق محلي مستقل')}</p>
             </div>
           ) : (
             <div className="text-center text-[10px] text-[var(--fp-muted)] font-num">AM</div>
@@ -153,7 +176,7 @@ export function AppShell({
             className="absolute inset-0 bg-black/60 backdrop-blur-sm"
             onClick={() => setMobileMenuOpen(false)}
           />
-          <aside className="absolute top-0 right-0 flex h-full w-64 flex-col bg-[var(--fp-panel)] border-l border-[var(--fp-border)] shadow-2xl">
+          <aside className="absolute top-0 start-0 flex h-full w-64 flex-col bg-[var(--fp-panel)] border-e border-[var(--fp-border)] shadow-2xl">
             <div className="flex h-14 items-center justify-between border-b border-[var(--fp-border)] px-4">
               <span className="text-[15px] font-extrabold text-[var(--fp-gold)]">
                 FloorPulse AI
@@ -162,13 +185,13 @@ export function AppShell({
                 type="button"
                 onClick={() => setMobileMenuOpen(false)}
                 className="grid h-9 w-9 place-items-center rounded-lg text-[var(--fp-muted)] hover:bg-slate-500/10"
-                aria-label="إغلاق القائمة"
+                aria-label={tr('إغلاق القائمة')}
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
             <nav className="flex-1 overflow-y-auto p-3 space-y-1">
-              {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
+              {NAV_ITEMS.map(({ id, labelKey, icon: Icon }) => {
                 const active = activePage === id;
                 return (
                   <button
@@ -183,27 +206,31 @@ export function AppShell({
                     }`}
                   >
                     <Icon className="h-4 w-4 shrink-0" />
-                    <span>{label}</span>
+                    <span>{tr(labelKey)}</span>
                   </button>
                 );
               })}
             </nav>
             <div className="border-t border-[var(--fp-border)] p-4 text-xs text-[var(--fp-muted)]">
-              تصميم وتطوير عبدالله المخلافي
+              {tr('تصميم وتطوير عبدالله المخلافي')}
             </div>
           </aside>
         </div>
       )}
 
-      {/* Main Content Area — intentionally NO overflow-hidden so sticky elements inside Studio work reliably */}
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-40 flex h-12 lg:h-14 shrink-0 items-center justify-between gap-4 border-b border-[var(--fp-border)] bg-[var(--fp-surface)] px-3 lg:px-5 backdrop-blur-md no-print">
+      {/* Main Content Area — locks viewport height on Studio desktop so Preview never scrolls away */}
+      <div
+        className={`flex min-w-0 flex-1 flex-col ${
+          lockViewport ? 'lg:h-screen lg:overflow-hidden' : ''
+        }`}
+      >
+        <header className="sticky top-0 z-40 flex h-12 lg:h-14 shrink-0 items-center justify-between gap-2 lg:gap-4 border-b border-[var(--fp-border)] bg-[var(--fp-surface)] px-3 lg:px-5 backdrop-blur-md no-print">
           <div className="flex min-w-0 items-center gap-2.5">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
               className="grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-[var(--fp-border)] text-[var(--fp-text)] lg:hidden"
-              aria-label="فتح قائمة الأقسام"
+              aria-label={tr('فتح قائمة الأقسام')}
             >
               <Menu className="h-4 w-4" />
             </button>
@@ -211,60 +238,101 @@ export function AppShell({
               {activeTitle}
             </h1>
             {activeProjectName && activePage !== 'dashboard' && (
-              <span className="hidden md:inline text-xs text-[var(--fp-muted)] truncate max-w-[220px]">
+              <span className="hidden md:inline text-xs text-[var(--fp-muted)] truncate max-w-[200px]">
                 · {activeProjectName}
               </span>
             )}
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 lg:gap-2 shrink-0">
             {storageStatus.state === 'error' && (
               <span
                 className="flex items-center gap-1.5 text-xs font-semibold text-red-500 whitespace-nowrap"
-                title={storageStatus.message ?? 'خطأ تخزين'}
+                title={storageStatus.message ?? tr('تعذر الحفظ المحلي')}
               >
                 <AlertTriangle className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">تعذر الحفظ المحلي</span>
+                <span className="hidden sm:inline">{tr('تعذر الحفظ المحلي')}</span>
               </span>
             )}
+
+            {/* Multi-language switcher: AR / EN / TR */}
+            <div
+              data-testid="locale-switcher"
+              role="group"
+              aria-label={tr('اختر اللغة')}
+              className="flex h-9 items-center gap-0.5 rounded-lg border border-[var(--fp-border)] bg-[var(--fp-panel)] p-0.5"
+            >
+              <Globe className="mx-1 hidden sm:block h-3.5 w-3.5 text-[var(--fp-muted)] shrink-0" />
+              {SUPPORTED_LOCALES.map((item) => {
+                const active = locale === item.code;
+                return (
+                  <button
+                    key={item.code}
+                    type="button"
+                    data-testid={`locale-btn-${item.code}`}
+                    onClick={() => onSelectLocale(item.code)}
+                    aria-pressed={active}
+                    title={item.nativeLabel}
+                    className={`h-7 rounded-md px-2 text-[11px] font-bold transition-colors whitespace-nowrap font-num ${
+                      active
+                        ? 'bg-[#0E7490] text-white shadow-sm'
+                        : 'text-[var(--fp-muted)] hover:text-[var(--fp-text)] hover:bg-slate-500/10'
+                    }`}
+                  >
+                    {item.shortLabel}
+                  </button>
+                );
+              })}
+            </div>
+
             {onOpenNewProject && (
               <button
                 type="button"
                 onClick={onOpenNewProject}
                 data-testid="global-new-project-btn"
-                className="flex h-9 items-center gap-1.5 rounded-lg bg-[#F5C451] px-3 text-xs font-extrabold text-[#080F1D] hover:brightness-105 whitespace-nowrap shrink-0"
+                className="flex h-9 items-center gap-1.5 rounded-lg bg-[#F5C451] px-2.5 lg:px-3 text-xs font-extrabold text-[#080F1D] hover:brightness-105 whitespace-nowrap shrink-0"
               >
                 <PlusCircle className="h-3.5 w-3.5" />
-                <span>بدء جديد</span>
+                <span className="hidden sm:inline">{tr('بدء جديد')}</span>
               </button>
             )}
             <button
               type="button"
               onClick={onToggleTheme}
-              className="flex h-9 items-center gap-1.5 rounded-lg border border-[var(--fp-border)] px-3 text-xs font-semibold text-[var(--fp-text)] hover:bg-slate-500/10 whitespace-nowrap shrink-0"
-              aria-label={prefs.theme === 'dark' ? 'التبديل إلى الوضع النهاري' : 'التبديل إلى الوضع الداكن'}
+              className="flex h-9 items-center gap-1.5 rounded-lg border border-[var(--fp-border)] px-2.5 lg:px-3 text-xs font-semibold text-[var(--fp-text)] hover:bg-slate-500/10 whitespace-nowrap shrink-0"
+              aria-label={prefs.theme === 'dark' ? tr('التبديل إلى الوضع النهاري') : tr('التبديل إلى الوضع الداكن')}
             >
               {prefs.theme === 'dark' ? (
                 <>
                   <Sun className="h-3.5 w-3.5 text-[var(--fp-gold)]" />
-                  <span className="hidden sm:inline">نهاري</span>
+                  <span className="hidden md:inline">{tr('نهاري')}</span>
                 </>
               ) : (
                 <>
                   <Moon className="h-3.5 w-3.5 text-sky-600" />
-                  <span className="hidden sm:inline">داكن</span>
+                  <span className="hidden md:inline">{tr('داكن')}</span>
                 </>
               )}
             </button>
           </div>
         </header>
 
-        <main className="flex-1 min-w-0 p-3 lg:p-5">
+        <main
+          className={`flex-1 min-w-0 ${
+            lockViewport
+              ? 'p-3 lg:p-3.5 lg:min-h-0 lg:overflow-hidden'
+              : 'p-3 lg:p-5'
+          }`}
+        >
           {children}
         </main>
 
-        <footer className="border-t border-[var(--fp-border)] px-4 py-3 text-center text-xs text-[var(--fp-muted)] no-print">
-          FloorPulse AI — تصميم وتطوير عبدالله المخلافي · يعمل محلياً داخل المتصفح عبر IndexedDB
+        <footer
+          className={`border-t border-[var(--fp-border)] px-4 py-3 text-center text-xs text-[var(--fp-muted)] no-print ${
+            lockViewport ? 'lg:hidden' : ''
+          }`}
+        >
+          {tr('FloorPulse AI — تصميم وتطوير عبدالله المخلافي · يعمل محلياً داخل المتصفح عبر IndexedDB')}
         </footer>
       </div>
     </div>

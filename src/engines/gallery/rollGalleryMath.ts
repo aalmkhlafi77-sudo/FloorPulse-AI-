@@ -678,6 +678,56 @@ export function reorderGalleryRolls<T extends { id: string }>(
   return copy;
 }
 
+export interface BulkRollUpdatePatch {
+  heightM?: number;
+  diameterCm?: number;
+  repeatCountVertical?: number;
+}
+
+/**
+ * Applies height, diameter, and/or vertical repeat count updates to the specified subset
+ * of rolls (or all rolls when targetIds contains every id), keeping repeat cm/count synced
+ * and leaving unselected rolls untouched.
+ */
+export function applyBulkRollUpdate(
+  rolls: RollGalleryItem[],
+  targetIds: string[],
+  patch: BulkRollUpdatePatch,
+): RollGalleryItem[] {
+  if (targetIds.length === 0) return rolls;
+  const hasAny =
+    (patch.heightM !== undefined && Number.isFinite(patch.heightM)) ||
+    (patch.diameterCm !== undefined && Number.isFinite(patch.diameterCm)) ||
+    (patch.repeatCountVertical !== undefined && Number.isFinite(patch.repeatCountVertical));
+  if (!hasAny) return rolls;
+
+  const targetSet = new Set(targetIds);
+  return rolls.map((roll) => {
+    if (!targetSet.has(roll.id)) return roll;
+    let next: RollGalleryItem = roll;
+    if (patch.diameterCm !== undefined && Number.isFinite(patch.diameterCm)) {
+      next = {
+        ...next,
+        diameterCm: round2Gallery(
+          clampNumber(patch.diameterCm, GALLERY_LIMITS.MIN_DIAMETER_CM, GALLERY_LIMITS.MAX_DIAMETER_CM),
+        ),
+      };
+    }
+    const repeatPatch: Partial<Pick<RollGalleryItem, 'heightM' | 'repeatCountVertical' | 'scaleMode'>> = {};
+    if (patch.heightM !== undefined && Number.isFinite(patch.heightM)) {
+      repeatPatch.heightM = patch.heightM;
+    }
+    if (patch.repeatCountVertical !== undefined && Number.isFinite(patch.repeatCountVertical)) {
+      repeatPatch.scaleMode = 'repeat_count';
+      repeatPatch.repeatCountVertical = patch.repeatCountVertical;
+    }
+    if (repeatPatch.heightM !== undefined || repeatPatch.repeatCountVertical !== undefined) {
+      next = applyRollRepeatUpdate(next, repeatPatch);
+    }
+    return next;
+  });
+}
+
 export function createRollGalleryItem(
   index: number,
   overrides: Partial<RollGalleryItem> = {},
