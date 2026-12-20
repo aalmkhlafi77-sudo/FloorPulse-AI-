@@ -164,7 +164,7 @@ export default function App() {
         onSelectLocale={(nextLocale) =>
           store.setPrefs((p) => ({ ...p, locale: nextLocale }))
         }
-        lockViewport={store.activePage === 'studio'}
+        lockViewport={store.activePage === 'studio' || store.activePage === 'gallery'}
         storageStatus={store.storageStatus}
         activeProjectName={store.activeProject?.name}
         onOpenNewProject={() => setNewModalOpen(true)}

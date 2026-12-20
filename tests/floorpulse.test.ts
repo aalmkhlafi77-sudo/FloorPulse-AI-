@@ -4089,6 +4089,49 @@ test('FP17-01: Multi-language i18n supports ar (RTL), en (LTR), tr (LTR) and pre
   assert.equal(formatSideLabel('tr', 'B'), 'Taraf B');
 });
 
+test('FP17-02: Extended EN/TR dictionaries and dynamic rules cover all pages while keeping user data intact', async () => {
+  const { trText } = await import('../src/i18n/translations');
+
+  // Secondary pages & studio inner panels
+  assert.equal(trText('en', 'المشاريع الحديثة'), 'Recent Projects');
+  assert.equal(trText('tr', 'المشاريع الحديثة'), 'Son Projeler');
+  assert.equal(trText('en', 'إضافة منتج / خامة جديدة'), 'Add New Material / Product');
+  assert.equal(trText('tr', 'إضافة منتج / خامة جديدة'), 'Yeni Malzeme / Ürün Ekle');
+  assert.equal(trText('en', 'مخطط قص الرولات والشرائح والبواقي'), 'Roll Cutting Plan, Strips & Offcuts');
+  assert.equal(trText('tr', 'مخطط قص الرولات والشرائح والبواقي'), 'Rulo Kesim Planı, Şeritler ve Fireler');
+  assert.equal(trText('en', 'لوحة الألوان وإعادة التلوين'), 'Color Palette & Recoloring');
+  assert.equal(trText('tr', 'لوحة الألوان وإعادة التلوين'), 'Renk Paleti ve Yeniden Renklendirme');
+  assert.equal(trText('en', 'بطاقة دقة لون الموكيت السادة'), 'Plain Carpet Color Accuracy');
+  assert.equal(trText('tr', 'بطاقة دقة لون الموكيت السادة'), 'Düz Halıfleks Renk Doğruluğu');
+  assert.equal(trText('en', 'تحديث حالة الوحدة'), 'Update Unit Status');
+  assert.equal(trText('tr', 'تحديث حالة الوحدة'), 'Birim Durumunu Güncelle');
+  assert.equal(trText('en', 'جدولة موعد تركيب وشهادة ضمان'), 'Schedule Installation & Warranty');
+  assert.equal(trText('tr', 'جدولة موعد تركيب وشهادة ضمان'), 'Kurulum ve Garanti Planla');
+  assert.equal(trText('en', 'المظهر والتخزين المحلي'), 'Appearance & Local Storage');
+  assert.equal(trText('tr', 'المظهر والتخزين المحلي'), 'Görünüm ve Yerel Depolama');
+  assert.equal(trText('en', 'صالة عرض مشرقة'), 'Bright Showroom');
+  assert.equal(trText('tr', 'صالة عرض مشرقة'), 'Aydınlık Galeri');
+
+  // Dynamic templated rules
+  assert.equal(trText('en', 'محدد: 3'), 'Selected: 3');
+  assert.equal(trText('tr', 'محدد: 3'), 'Seçili: 3');
+  assert.equal(trText('en', 'تخصيص المحدد (4)'), 'Bulk Edit (4)');
+  assert.equal(trText('tr', 'تخصيص المحدد (4)'), 'Toplu Düzenle (4)');
+  assert.equal(trText('en', 'ترتيب الرولات على المنصة (10 / 16)'), 'Roll Rack Lineup (10 / 16)');
+  assert.equal(trText('tr', 'ترتيب الرولات على المنصة (10 / 16)'), 'Platformdaki Rulo Sırası (10 / 16)');
+  assert.equal(trText('en', 'التعديل على الجانب B'), 'Editing Side B');
+  assert.equal(trText('tr', 'التعديل على الجانب B'), 'Düzenlenen: Taraf B');
+  assert.equal(trText('en', 'متر 4.00'), '4.00 m');
+  assert.equal(trText('tr', 'تباين 1.04'), 'Kontrast: 1.04');
+  assert.equal(trText('en', 'تم تجهيز 5 من 10 رولات'), 'Prepared 5 of 10 rolls');
+  assert.equal(trText('tr', 'تم تجهيز 5 من 10 رولات'), '10 rulodan 5 hazırlandı');
+
+  // User data preserved verbatim
+  assert.equal(trText('en', 'مجلس فيلا الياسمين'), 'مجلس فيلا الياسمين');
+  assert.equal(trText('tr', 'أوراق زيتوني وفحمي 01'), 'أوراق زيتوني وفحمي 01');
+});
+
+
 
 
 

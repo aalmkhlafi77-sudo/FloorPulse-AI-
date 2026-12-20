@@ -1,5 +1,6 @@
 import { createContext, ReactNode, useContext, useMemo } from 'react';
 import { AppLocale, getLocaleDir, getLocaleMeta, trText } from './translations';
+import { LocaleDomBridge } from './LocaleDomBridge';
 
 interface I18nContextValue {
   locale: AppLocale;
@@ -37,7 +38,12 @@ export function I18nProvider({
     };
   }, [locale, setLocale]);
 
-  return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;
+  return (
+    <I18nContext.Provider value={value}>
+      <LocaleDomBridge />
+      {children}
+    </I18nContext.Provider>
+  );
 }
 
 export function useI18n(): I18nContextValue {

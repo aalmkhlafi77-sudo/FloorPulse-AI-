@@ -2848,8 +2848,8 @@ export const RollGalleryCanvas3D = forwardRef<RollGalleryCanvasHandle, RollGalle
       <div
         className={
           viewPreset === 'compare'
-            ? 'flex h-full min-h-[340px] w-full flex-col gap-1.5'
-            : 'w-full space-y-2'
+            ? 'flex h-full min-h-[260px] w-full flex-col gap-1.5'
+            : 'flex w-full flex-col gap-1.5 lg:h-full lg:min-h-0'
         }
       >
         <div
@@ -2858,8 +2858,8 @@ export const RollGalleryCanvas3D = forwardRef<RollGalleryCanvasHandle, RollGalle
           dir="ltr"
           className={`relative w-full overflow-hidden rounded-xl border border-[var(--fp-border)] bg-[#080F1D] select-none ${
             viewPreset === 'compare'
-              ? 'flex-1 min-h-[320px]'
-              : 'aspect-[16/9] max-h-[60vh] min-h-[320px]'
+              ? 'flex-1 min-h-[240px]'
+              : 'aspect-[16/9] max-h-[55vh] min-h-[260px] lg:aspect-auto lg:flex-1 lg:min-h-[220px] lg:max-h-none'
           }`}
         >
           <div ref={mountRef} className="h-full w-full" />

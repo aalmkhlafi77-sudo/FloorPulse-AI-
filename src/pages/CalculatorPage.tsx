@@ -730,7 +730,7 @@ export function CalculatorPage({ store }: CalculatorPageProps) {
               <span className="font-bold text-emerald-300">
                 {isPlainCarpetMode ? 'نمط الموكيت السادة (بدون تكرار نقشة)' : 'نمط السجاد / الموكيت المنقوش'}
               </span>
-              <span className="mr-2 text-[11px] text-[var(--fp-muted)]">
+              <span className="ms-2 text-[11px] text-[var(--fp-muted)]">
                 {isPlainCarpetMode
                   ? 'تكرار النقشة معطّل تلقائياً (0m) مع دعم قيد توحيد اتجاه الوبرة.'
                   : 'يمكن تفعيل نمط الموكيت السادة لإخفاء تكرار النقشة وتوحيد اتجاه الوبرة.'}

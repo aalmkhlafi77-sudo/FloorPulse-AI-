@@ -1,3 +1,5 @@
+import { EXTENDED_EN_DICT, EXTENDED_TR_DICT } from './dictExtended';
+
 export type AppLocale = 'ar' | 'en' | 'tr';
 
 export interface LocaleMeta {
@@ -56,6 +58,7 @@ export function getLocaleDir(locale: AppLocale): 'rtl' | 'ltr' {
 export type TranslationDict = Record<string, string>;
 
 export const EN_DICT: TranslationDict = {
+  ...EXTENDED_EN_DICT,
   // Navigation & AppShell
   'FloorPulse AI': 'FloorPulse AI',
   'لوحة التحكم': 'Dashboard',
@@ -326,6 +329,7 @@ export const EN_DICT: TranslationDict = {
 };
 
 export const TR_DICT: TranslationDict = {
+  ...EXTENDED_TR_DICT,
   // Navigation & AppShell
   'FloorPulse AI': 'FloorPulse AI',
   'لوحة التحكم': 'Kontrol Paneli',
@@ -595,6 +599,256 @@ export const TR_DICT: TranslationDict = {
   'طباعة': 'Yazdır',
 };
 
+interface DynamicRule {
+  pattern: RegExp;
+  en: (m: RegExpMatchArray) => string;
+  tr: (m: RegExpMatchArray) => string;
+}
+
+const DYNAMIC_RULES: DynamicRule[] = [
+  // Selected count & bulk edit buttons
+  {
+    pattern: /^محدد:\s*(\d+)$/,
+    en: (m) => `Selected: ${m[1]}`,
+    tr: (m) => `Seçili: ${m[1]}`,
+  },
+  {
+    pattern: /^تخصيص المحدد\s*\((\d+)\)$/,
+    en: (m) => `Bulk Edit (${m[1]})`,
+    tr: (m) => `Toplu Düzenle (${m[1]})`,
+  },
+  {
+    pattern: /^تطبيق على المحدد\s*\((\d+)\)$/,
+    en: (m) => `Apply to Selected (${m[1]})`,
+    tr: (m) => `Seçilenlere Uygula (${m[1]})`,
+  },
+  {
+    pattern: /^نسخ الأبعاد والتكرار للمحدد\s*\((\d+)\)$/,
+    en: (m) => `Copy dims & repeat to selected (${m[1]})`,
+    tr: (m) => `Boyutları seçilenlere kopyala (${m[1]})`,
+  },
+  {
+    pattern: /^ترتيب الرولات على المنصة\s*\((\d+)\s*\/\s*(\d+)\)$/,
+    en: (m) => `Roll Rack Lineup (${m[1]} / ${m[2]})`,
+    tr: (m) => `Platformdaki Rulo Sırası (${m[1]} / ${m[2]})`,
+  },
+  {
+    pattern: /^تم تجهيز\s*(\d+)\s*من\s*(\d+)\s*رولات$/,
+    en: (m) => `Prepared ${m[1]} of ${m[2]} rolls`,
+    tr: (m) => `${m[2]} rulodan ${m[1]} hazırlandı`,
+  },
+  // Studio side A/B labels
+  {
+    pattern: /^التعديل على الجانب\s*([AB])$/,
+    en: (m) => `Editing Side ${m[1]}`,
+    tr: (m) => `Düzenlenen: Taraf ${m[1]}`,
+  },
+  {
+    pattern: /^الجانب\s*([AB])$/,
+    en: (m) => `Side ${m[1]}`,
+    tr: (m) => `Taraf ${m[1]}`,
+  },
+  // Metric / badge strings
+  {
+    pattern: /^متر\s*([\d.,]+)$/,
+    en: (m) => `${m[1]} m`,
+    tr: (m) => `${m[1]} m`,
+  },
+  {
+    pattern: /^([\d.,]+)\s*متر$/,
+    en: (m) => `${m[1]} m`,
+    tr: (m) => `${m[1]} m`,
+  },
+  {
+    pattern: /^تباين:?\s*([\d.,]+)$/,
+    en: (m) => `Contrast: ${m[1]}`,
+    tr: (m) => `Kontrast: ${m[1]}`,
+  },
+  {
+    pattern: /^المحيط\s*([\d.,]+)\s*m$/,
+    en: (m) => `Perimeter ${m[1]} m`,
+    tr: (m) => `Çevre ${m[1]} m`,
+  },
+  {
+    pattern: /^الصلاحية:\s*(\d+)\s*يوماً?$/,
+    en: (m) => `Validity: ${m[1]} days`,
+    tr: (m) => `Geçerlilik: ${m[1]} gün`,
+  },
+  {
+    pattern: /^الحد الأقصى:\s*(\d+)$/,
+    en: (m) => `Max colors: ${m[1]}`,
+    tr: (m) => `Maks. renk: ${m[1]}`,
+  },
+  {
+    pattern: /^إرسال\s*\((.+)\)\s*للحاسبة$/,
+    en: (m) => {
+      const inner = m[1]
+        .replace(/مستطيلة/g, 'Rectangle')
+        .replace(/حرف L/g, 'L-Shape')
+        .replace(/قطعة سجاد/g, 'Area Rug');
+      return `Send (${inner}) to Calculator`;
+    },
+    tr: (m) => {
+      const inner = m[1]
+        .replace(/مستطيلة/g, 'Dikdörtgen')
+        .replace(/حرف L/g, 'L Şekli')
+        .replace(/قطعة سجاد/g, 'Parça Halı');
+      return `(${inner}) Hesaplayıcıya Gönder`;
+    },
+  },
+  {
+    pattern: /^Send\s*\((.+)\)\s*to Calculator$/,
+    en: (m) => {
+      const inner = m[1]
+        .replace(/مستطيلة/g, 'Rectangle')
+        .replace(/حرف L/g, 'L-Shape')
+        .replace(/قطعة سجاد/g, 'Area Rug');
+      return `Send (${inner}) to Calculator`;
+    },
+    tr: (m) => {
+      const inner = m[1]
+        .replace(/مستطيلة/g, 'Dikdörtgen')
+        .replace(/حرف L/g, 'L Şekli')
+        .replace(/قطعة سجاد/g, 'Parça Halı');
+      return `(${inner}) Hesaplayıcıya Gönder`;
+    },
+  },
+  {
+    pattern: /^(\d+)\s*خامة\s*·\s*(\d+)\s*مشهد$/,
+    en: (m) => `${m[1]} materials · ${m[2]} scenes`,
+    tr: (m) => `${m[1]} malzeme · ${m[2]} sahne`,
+  },
+  {
+    pattern: /^بعد\s*·\s*(.+)$/,
+    en: (m) => `After · ${m[1]}`,
+    tr: (m) => `Sonra · ${m[1]}`,
+  },
+  {
+    pattern: /^عرض سعر ومخطط\s+(.+)$/,
+    en: (m) => {
+      const kind = m[1]
+        .replace('رول (جدار إلى جدار)', 'Roll (Wall-to-Wall)')
+        .replace('صفوف مساجد', 'Mosque Rows')
+        .replace('كاربت تايلز / بلاط', 'Carpet Tiles')
+        .replace('سجاد قطع وسطي', 'Area Rugs');
+      return `Quote & Plan · ${kind}`;
+    },
+    tr: (m) => {
+      const kind = m[1]
+        .replace('رول (جدار إلى جدار)', 'Rulo (Duvardan Duvara)')
+        .replace('صفوف مساجد', 'Cami Safları')
+        .replace('كاربت تايلز / بلاط', 'Karo Halı')
+        .replace('سجاد قطع وسطي', 'Parça Halı');
+      return `Teklif ve Plan · ${kind}`;
+    },
+  },
+  {
+    pattern: /^رول\s*#(\d+)$/,
+    en: (m) => `Roll #${m[1]}`,
+    tr: (m) => `Rulo #${m[1]}`,
+  },
+  {
+    pattern: /^(.+)\s*—\s*شريحة\s*(\d+\/\d+)$/,
+    en: (m) => `${m[1]} — Strip ${m[2]}`,
+    tr: (m) => `${m[1]} — Şerit ${m[2]}`,
+  },
+  {
+    pattern: /^تم الحفظ محلياً\s*\((.+)\)$/,
+    en: (m) => `Saved locally (${m[1]})`,
+    tr: (m) => `Yerel olarak kaydedildi (${m[1]})`,
+  },
+  {
+    pattern: /^معاينة\s*-\s*(.+)$/,
+    en: (m) => `Preview - ${m[1]}`,
+    tr: (m) => `Önizleme - ${m[1]}`,
+  },
+  {
+    pattern: /^بعد:\s*(.+)$/,
+    en: (m) => `After: ${m[1]}`,
+    tr: (m) => `Sonra: ${m[1]}`,
+  },
+  {
+    pattern: /^مفروش بـ\s*(.+)$/,
+    en: (m) => `Covered with ${m[1]}`,
+    tr: (m) => `Kaplama: ${m[1]}`,
+  },
+  {
+    pattern: /^تسوية منظور السجادة وقص الحواف\s*—\s*(.+)$/,
+    en: (m) => `Rectify rug perspective & crop — ${m[1]}`,
+    tr: (m) => `Halı perspektifini düzelt ve kırp — ${m[1]}`,
+  },
+  {
+    pattern: /^الأصل:\s*(.+)$/,
+    en: (m) => `Original: ${m[1]}`,
+    tr: (m) => `Orijinal: ${m[1]}`,
+  },
+  {
+    pattern: /^المقاس على الرول:\s*(.+)$/,
+    en: (m) => `Roll size: ${m[1]}`,
+    tr: (m) => `Rulodaki ölçü: ${m[1]}`,
+  },
+  {
+    pattern: /^(\d+)\s*مشهد$/,
+    en: (m) => `${m[1]} scenes`,
+    tr: (m) => `${m[1]} sahne`,
+  },
+  {
+    pattern: /^(\d+)\s*نقطة$/,
+    en: (m) => `${m[1]} pts`,
+    tr: (m) => `${m[1]} nokta`,
+  },
+  {
+    pattern: /^(\d+)\s*عنصر$/,
+    en: (m) => `${m[1]} items`,
+    tr: (m) => `${m[1]} öğe`,
+  },
+  {
+    pattern: /^(\d+)\s*رول(?:ات)?$/,
+    en: (m) => `${m[1]} roll${m[1] === '1' ? '' : 's'}`,
+    tr: (m) => `${m[1]} rulo`,
+  },
+  {
+    pattern: /^(\d+)\s*غرف(?:ة)?$/,
+    en: (m) => `${m[1]} room${m[1] === '1' ? '' : 's'}`,
+    tr: (m) => `${m[1]} oda`,
+  },
+  {
+    pattern: /^(\d+)\s*قطع(?:ة)?$/,
+    en: (m) => `${m[1]} pc${m[1] === '1' ? '' : 's'}`,
+    tr: (m) => `${m[1]} parça`,
+  },
+  {
+    pattern: /^(\d+)\s*صف(?:وف)?$/,
+    en: (m) => `${m[1]} row${m[1] === '1' ? '' : 's'}`,
+    tr: (m) => `${m[1]} saf`,
+  },
+  {
+    pattern: /^(\d+)\s*سنوات?$/,
+    en: (m) => `${m[1]} yrs`,
+    tr: (m) => `${m[1]} yıl`,
+  },
+  {
+    pattern: /^(\d+)\s*سنة$/,
+    en: (m) => `${m[1]} yr`,
+    tr: (m) => `${m[1]} yıl`,
+  },
+  {
+    pattern: /^(\d+)\s*يوماً?$/,
+    en: (m) => `${m[1]} days`,
+    tr: (m) => `${m[1]} gün`,
+  },
+  {
+    pattern: /^اللون\s*(\d+)$/,
+    en: (m) => `Color ${m[1]}`,
+    tr: (m) => `Renk ${m[1]}`,
+  },
+  {
+    pattern: /^تم التقاط\s*(\d+)\s*لون(?:اً)?$/,
+    en: (m) => `Extracted ${m[1]} colors`,
+    tr: (m) => `${m[1]} renk yakalandı`,
+  },
+];
+
 /**
  * Translates an Arabic UI label into the active locale.
  * Preserves unknown/dynamic user strings verbatim so project and material names are never altered.
@@ -604,6 +858,12 @@ export function trText(locale: AppLocale, arabicText: string): string {
   const trimmed = arabicText.trim();
   const dict = locale === 'en' ? EN_DICT : TR_DICT;
   if (trimmed in dict) return dict[trimmed];
+  for (const rule of DYNAMIC_RULES) {
+    const match = trimmed.match(rule.pattern);
+    if (match) {
+      return locale === 'en' ? rule.en(match) : rule.tr(match);
+    }
+  }
   return arabicText;
 }
 

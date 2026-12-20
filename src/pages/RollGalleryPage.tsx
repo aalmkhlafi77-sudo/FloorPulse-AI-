@@ -776,12 +776,12 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
   };
 
   return (
-    <div className="space-y-4" data-testid="roll-gallery-page">
-      <div className="grid grid-cols-1 gap-4 items-start lg:grid-cols-[1fr_365px]">
-        {/* Main 3D Showroom Column */}
-        <div className="space-y-3 min-w-0">
+    <div className="space-y-4 lg:space-y-0 lg:h-full lg:min-h-0 lg:overflow-hidden" data-testid="roll-gallery-page">
+      <div className="grid grid-cols-1 gap-3.5 items-start lg:items-stretch lg:h-full lg:min-h-0 lg:grid-cols-[1fr_365px]">
+        {/* Main 3D Showroom Column (permanently pinned on desktop) */}
+        <div className="space-y-3 min-w-0 lg:flex lg:flex-col lg:gap-2 lg:space-y-0 lg:h-full lg:min-h-0 lg:overflow-hidden">
           {/* Primary Toolbar */}
-          <div className="space-y-2 rounded-2xl border border-[var(--fp-border)] bg-[var(--fp-panel)] px-3 py-2.5">
+          <div className="shrink-0 space-y-1.5 rounded-2xl border border-[var(--fp-border)] bg-[var(--fp-panel)] px-3 py-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5">
                 {(['accurate', 'realistic', 'commercial'] as GalleryDisplayMode[]).map((mode) => (
@@ -978,11 +978,11 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
 
           {/* 3D WebGL Showroom Viewport + Upgraded 3-Pane Comparison View (stable canvas mount) */}
           <div
-            data-testid={viewPreset === 'compare' && selectedRoll && selectedUv ? 'gallery-comparison-view' : undefined}
+            data-testid={viewPreset === 'compare' && selectedRoll && selectedUv ? 'gallery-comparison-view' : 'gallery-preview-column'}
             className={
               viewPreset === 'compare' && selectedRoll && selectedUv
-                ? 'grid grid-cols-1 gap-2.5 md:grid-cols-3 md:min-h-[380px]'
-                : ''
+                ? 'grid grid-cols-1 gap-2.5 md:grid-cols-3 md:min-h-[300px] lg:flex-1 lg:min-h-0'
+                : 'lg:flex-1 lg:min-h-0 lg:flex lg:flex-col lg:overflow-hidden'
             }
           >
             {viewPreset === 'compare' && selectedRoll && selectedUv && (
@@ -1056,8 +1056,8 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
             <div
               className={
                 viewPreset === 'compare' && selectedRoll && selectedUv
-                  ? 'flex flex-col rounded-xl border border-[var(--fp-border)] bg-[var(--fp-panel)] p-2 h-full min-h-[300px]'
-                  : ''
+                  ? 'flex flex-col rounded-xl border border-[var(--fp-border)] bg-[var(--fp-panel)] p-2 h-full min-h-[260px]'
+                  : 'lg:flex-1 lg:min-h-0 lg:flex lg:flex-col'
               }
             >
               {viewPreset === 'compare' && selectedRoll && selectedUv && (
@@ -1082,7 +1082,7 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
                   </div>
                 </div>
               )}
-              <div className={viewPreset === 'compare' && selectedRoll && selectedUv ? 'flex-1 min-h-0' : ''}>
+              <div className={viewPreset === 'compare' && selectedRoll && selectedUv ? 'flex-1 min-h-0' : 'lg:flex-1 lg:min-h-0 lg:flex lg:flex-col'}>
                 <RollGalleryCanvas3D
                   ref={canvasRef}
                   gallery={gallery}
@@ -1098,8 +1098,8 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
             </div>
           </div>
 
-          {/* Roll Order Strip Cards */}
-          <section className="rounded-2xl border border-[var(--fp-border)] bg-[var(--fp-surface)] p-3 space-y-2.5">
+          {/* Roll Order Strip Cards (pinned below 3D showroom) */}
+          <section className="shrink-0 rounded-2xl border border-[var(--fp-border)] bg-[var(--fp-surface)] p-2.5 space-y-2 lg:max-h-[34vh] lg:overflow-y-auto fp-scroll">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
                 <div data-testid="gallery-roll-count-badge" className="text-xs font-bold text-[var(--fp-gold)]">
@@ -1370,8 +1370,11 @@ export function RollGalleryPage({ store }: RollGalleryPageProps) {
           </section>
         </div>
 
-        {/* Right Controls Sidebar */}
-        <aside className="space-y-3 min-w-0">
+        {/* Independently scrollable Controls Sidebar separated cleanly from pinned 3D Showroom */}
+        <aside
+          data-testid="gallery-controls-sidebar"
+          className="space-y-3 min-w-0 lg:h-full lg:overflow-y-auto fp-scroll lg:overscroll-contain lg:pe-1.5 lg:pb-8"
+        >
           {/* Showroom Architecture, Floor & Quality */}
           <section className="rounded-2xl border border-[var(--fp-border)] bg-[var(--fp-panel)] p-3.5 space-y-3">
             <div className="flex items-center justify-between border-b border-[var(--fp-border)] pb-2">
